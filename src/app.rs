@@ -1253,14 +1253,10 @@ impl SedirApp {
             let fresh = Some(m.slot) == latest[usize::from(m.mode == FT4.name)];
             (!cq_only || m.text.starts_with("CQ ")) && (!last_only || fresh)
         });
-        let both = self.ft.iter().all(|d| d.on);
-        let columns = if both { 6 } else { 5 };
+        // The slot lines name the mode, so it has no column of its own.
+        let heads = ["UTC", "dB", "DT", "Hz", t.ft8_message];
         egui::ScrollArea::vertical().max_height(ui.available_height()).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-            egui::Grid::new("ft8_messages").num_columns(columns).spacing(vec2(14.0, 2.0)).striped(true).show(ui, |ui| {
-                let mut heads = vec!["UTC", "dB", "DT", "Hz", t.ft8_message];
-                if both {
-                    heads.insert(0, t.ft_mode);
-                }
+            egui::Grid::new("ft8_messages").num_columns(heads.len()).spacing(vec2(14.0, 0.0)).min_row_height(16.0).striped(true).show(ui, |ui| {
                 for h in heads {
                     ui.label(RichText::new(h).size(11.0).strong().color(MUTED));
                 }
@@ -1270,14 +1266,11 @@ impl SedirApp {
                     let k = usize::from(m.mode == FT4.name);
                     if slot != Some((m.slot, m.mode)) {
                         slot = Some((m.slot, m.mode));
-                        slot_line(ui, columns, ft_color(k), &format!("{} {}", m.mode, utc_hms(m.slot)));
+                        slot_line(ui, heads.len(), ft_color(k),&format!("{} {}", m.mode, utc_hms(m.slot)));
                     }
                     let fresh = Some(m.slot) == latest[k];
                     let color = if m.text.starts_with("CQ ") { GOOD } else if fresh { TEXT } else { MUTED };
                     let mono = |s: String| RichText::new(s).size(13.0).monospace().color(color);
-                    if both {
-                        ui.label(RichText::new(m.mode).size(11.0).strong().color(ft_color(k)));
-                    }
                     ui.label(mono(utc_hms(m.slot)));
                     ui.label(mono(format!("{:+3.0}", m.snr_db)));
                     ui.label(mono(format!("{:+.1}", m.dt_s)));
