@@ -49,6 +49,8 @@ const STREAM_SHORT: f64 = 0.95;
 const STREAM_SHORT_REPORTS: u32 = 4;
 /// Narrowest window (points) that still leaves the spectrum some room beside two columns.
 const TWO_COLUMNS_MIN: f32 = 1250.0;
+/// Window width (points) from which FT8/FT4 messages go beside the spectrum by default.
+const FT_RIGHT_MIN: f32 = 1800.0;
 const ZOOM_STEP: f32 = 0.1;
 const ZOOM_RANGE: (f32, f32) = (0.7, 2.5);
 /// Subscriber id of the listening thread at the source.
@@ -1178,7 +1180,8 @@ impl SedirApp {
         let d = &self.ft[k];
         let p = d.worker.protocol;
         let status = d.worker.status();
-        ui.horizontal(|ui| {
+        // Wraps in the narrow column beside the spectrum.
+        ui.horizontal_wrapped(|ui| {
             let badge = egui::Button::new(RichText::new(p.name).size(11.0).strong().color(DEEP)).fill(ft_color(k)).corner_radius(4).sense(Sense::hover());
             ui.add(badge).on_hover_text(fill(t.ft8_tooltip, &[&format!("{}", p.slot_s)]));
             ui.label(RichText::new(mhz_text(d.dial_hz)).size(12.0).monospace().color(MUTED));
@@ -1201,32 +1204,59 @@ impl SedirApp {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
             let left = p.slot_s - now % p.slot_s;
             ui.label(RichText::new(format!("{left:>4.1} s")).size(12.0).monospace().color(MUTED));
-            if k == 0 || !self.ft[0].on {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button(t.ft8_clear).clicked() {
-                        for d in &self.ft {
-                            d.worker.clear();
-                        }
-                    }
-                });
+        });
+    }
+
+    /// Filters, the panel's place and Clear.
+    fn ft_toolbar(&mut self, ui: &mut egui::Ui, right: bool) {
+        let t = self.t();
+        ui.horizontal_wrapped(|ui| {
+            let mut cq = self.settings.ft_cq_only.unwrap_or(false);
+            let mut last = self.settings.ft_last_slot.unwrap_or(false);
+            let mut changed = ui.checkbox(&mut cq, t.ft_cq_only).on_hover_text(t.ft_cq_only_tooltip).changed();
+            changed |= ui.checkbox(&mut last, t.ft_last_slot).on_hover_text(t.ft_last_slot_tooltip).changed();
+            let place = if right { t.ft_to_bottom } else { t.ft_to_right };
+            if ui.small_button(place).clicked() {
+                self.settings.ft_right = Some(!right);
+                changed = true;
+            }
+            if ui.small_button(t.ft8_clear).clicked() {
+                for d in &self.ft {
+                    d.worker.clear();
+                }
+            }
+            if changed {
+                self.settings.ft_cq_only = Some(cq);
+                self.settings.ft_last_slot = Some(last);
+                self.settings.save();
             }
         });
     }
 
-    /// Decoded FT8 and FT4 messages together, newest at the bottom.
-    fn ft8_panel(&mut self, ui: &mut egui::Ui) {
+    /// Decoded FT8 and FT4 messages together, newest at the bottom, a line before each slot.
+    fn ft8_panel(&mut self, ui: &mut egui::Ui, right: bool) {
         let t = self.t();
         for k in 0..self.ft.len() {
             if self.ft[k].on {
                 self.ft_status(ui, k);
             }
         }
+        self.ft_toolbar(ui, right);
         let mut messages: Vec<Ft8Message> = self.ft.iter().filter(|d| d.on).flat_map(|d| d.worker.messages()).collect();
         // By slot start; FT8 and FT4 slots interleave. Stable, so each slot keeps its order.
         messages.sort_by_key(|m| m.slot);
+        let latest = |mode: &str| messages.iter().rev().find(|m| m.mode == mode).map(|m| m.slot);
+        let latest = [latest(FT8.name), latest(FT4.name)];
+        let cq_only = self.settings.ft_cq_only.unwrap_or(false);
+        let last_only = self.settings.ft_last_slot.unwrap_or(false);
+        messages.retain(|m| {
+            let fresh = Some(m.slot) == latest[usize::from(m.mode == FT4.name)];
+            (!cq_only || m.text.starts_with("CQ ")) && (!last_only || fresh)
+        });
         let both = self.ft.iter().all(|d| d.on);
+        let columns = if both { 6 } else { 5 };
         egui::ScrollArea::vertical().max_height(ui.available_height()).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-            egui::Grid::new("ft8_messages").num_columns(if both { 6 } else { 5 }).spacing(vec2(14.0, 2.0)).striped(true).show(ui, |ui| {
+            egui::Grid::new("ft8_messages").num_columns(columns).spacing(vec2(14.0, 2.0)).striped(true).show(ui, |ui| {
                 let mut heads = vec!["UTC", "dB", "DT", "Hz", t.ft8_message];
                 if both {
                     heads.insert(0, t.ft_mode);
@@ -1235,10 +1265,13 @@ impl SedirApp {
                     ui.label(RichText::new(h).size(11.0).strong().color(MUTED));
                 }
                 ui.end_row();
-                let latest = |mode: &str| messages.iter().rev().find(|m| m.mode == mode).map(|m| m.slot);
-                let latest = [latest(FT8.name), latest(FT4.name)];
+                let mut slot = None;
                 for m in &messages {
                     let k = usize::from(m.mode == FT4.name);
+                    if slot != Some((m.slot, m.mode)) {
+                        slot = Some((m.slot, m.mode));
+                        slot_line(ui, columns, ft_color(k), &format!("{} {}", m.mode, utc_hms(m.slot)));
+                    }
                     let fresh = Some(m.slot) == latest[k];
                     let color = if m.text.starts_with("CQ ") { GOOD } else if fresh { TEXT } else { MUTED };
                     let mono = |s: String| RichText::new(s).size(13.0).monospace().color(color);
@@ -2035,13 +2068,23 @@ impl eframe::App for SedirApp {
                 .show(ui, |ui| self.rds_bar(ui));
         }
         if self.ft.iter().any(|d| d.on) && self.opened {
-            // Drag its top edge to make it taller.
-            egui::Panel::bottom("ft8")
-                .resizable(true)
-                .default_size(230.0)
-                .size_range(110.0..=700.0)
-                .frame(egui::Frame::new().fill(CARD).inner_margin(egui::Margin::symmetric(14, 6)))
-                .show(ui, |ui| self.ft8_panel(ui));
+            // Beside the spectrum, full height, or below it; drag the inner edge to resize.
+            let frame = egui::Frame::new().fill(CARD).inner_margin(egui::Margin::symmetric(14, 6));
+            if self.settings.ft_right.unwrap_or(width >= FT_RIGHT_MIN) {
+                egui::Panel::right("ft8_side")
+                    .resizable(true)
+                    .default_size(480.0)
+                    .size_range(340.0..=900.0)
+                    .frame(frame)
+                    .show(ui, |ui| self.ft8_panel(ui, true));
+            } else {
+                egui::Panel::bottom("ft8")
+                    .resizable(true)
+                    .default_size(230.0)
+                    .size_range(110.0..=700.0)
+                    .frame(frame)
+                    .show(ui, |ui| self.ft8_panel(ui, false));
+            }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
         if self.mode == Mode::Cw && self.opened {
@@ -2109,6 +2152,20 @@ fn volume_gain(percent: f32) -> f32 {
 /// Badge and band colour of slot decoder `k` (FT8, FT4).
 fn ft_color(k: usize) -> Color32 {
     if k == 0 { ACCENT } else { AMBER }
+}
+
+/// A grid row that starts a slot: its name, then a thin line to the right edge.
+fn slot_line(ui: &mut egui::Ui, columns: usize, color: Color32, text: &str) {
+    let label = ui.label(RichText::new(text).size(10.0).color(color.gamma_multiply(0.8)));
+    let y = label.rect.center().y;
+    let right = ui.clip_rect().right() - 4.0;
+    if right > label.rect.right() + 8.0 {
+        ui.painter().hline(label.rect.right() + 6.0..=right, y, egui::Stroke::new(1.0, color.gamma_multiply(0.35)));
+    }
+    for _ in 1..columns {
+        ui.label("");
+    }
+    ui.end_row();
 }
 
 /// Unix seconds → "HHMMSS" (UTC), as FT8 programs show slot times.

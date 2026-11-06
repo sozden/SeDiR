@@ -42,6 +42,11 @@ pub struct Settings {
     pub device_rates: Vec<(String, f64)>,
     /// Whether a transceiver's dial follows the listening frequency of another receiver.
     pub rig_sync: Option<bool>,
+    /// FT8/FT4 messages beside the spectrum (true) or below it; None picks by width.
+    pub ft_right: Option<bool>,
+    /// Message filters: CQ calls only, latest slot only.
+    pub ft_cq_only: Option<bool>,
+    pub ft_last_slot: Option<bool>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -83,6 +88,9 @@ impl Settings {
                 "volume" => s.volume = value.parse().ok(),
                 "find_names" => s.find_names = value.parse().ok(),
                 "rig_sync" => s.rig_sync = value.parse().ok(),
+                "ft_right" => s.ft_right = value.parse().ok(),
+                "ft_cq_only" => s.ft_cq_only = value.parse().ok(),
+                "ft_last_slot" => s.ft_last_slot = value.parse().ok(),
                 "auto_mode" => s.auto_mode = value.parse().ok(),
                 "lo_hz" => s.lo_hz = value.parse().ok(),
                 "correction_hz" => s.correction_hz = value.parse().ok(),
@@ -139,6 +147,15 @@ impl Settings {
         }
         if let Some(r) = self.rig_sync {
             out += &format!("rig_sync={r}\n");
+        }
+        if let Some(r) = self.ft_right {
+            out += &format!("ft_right={r}\n");
+        }
+        if let Some(c) = self.ft_cq_only {
+            out += &format!("ft_cq_only={c}\n");
+        }
+        if let Some(l) = self.ft_last_slot {
+            out += &format!("ft_last_slot={l}\n");
         }
         if let Some(a) = self.auto_mode {
             out += &format!("auto_mode={a}\n");
@@ -203,6 +220,9 @@ mod tests {
             volume: Some(70.0),
             find_names: Some(false),
             rig_sync: Some(true),
+            ft_right: Some(false),
+            ft_cq_only: Some(true),
+            ft_last_slot: Some(false),
             auto_mode: Some(true),
             lo_hz: Some(9_750e6),
             correction_hz: Some(3_012.5),
