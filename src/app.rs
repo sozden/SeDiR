@@ -51,6 +51,10 @@ const STREAM_SHORT_REPORTS: u32 = 4;
 const TWO_COLUMNS_MIN: f32 = 1250.0;
 /// Window width (points) from which FT8/FT4 messages go beside the spectrum by default.
 const FT_RIGHT_MIN: f32 = 1800.0;
+/// Audio pitch (Hz) a clicked signal is put at while a radio's sound is measured.
+const RIG_MEASURE_PITCH_HZ: f64 = 1500.0;
+/// Half the part of the radio's audio band (3 kHz filter) used for measuring, around it.
+const RIG_MEASURE_BAND_HZ: f64 = 1250.0;
 const ZOOM_STEP: f32 = 0.1;
 const ZOOM_RANGE: (f32, f32) = (0.7, 2.5);
 /// Subscriber id of the listening thread at the source.
@@ -647,12 +651,21 @@ impl SedirApp {
     fn select_at(&mut self, hz: f64, signal: Option<Signal>) {
         if self.auto_mode && self.handle.is_some() {
             let target = signal.map_or(hz, |s| s.center_hz);
-            self.set_vfo(target);
+            if self.is_rig() {
+                // A radio hears only its audio passband (about 0.1-3 kHz from the dial): the
+                // dial goes so that the signal sits in its middle while it is measured.
+                let dial = if rig::sideband(self.mode) == Sideband::Lower { target + RIG_MEASURE_PITCH_HZ } else { target - RIG_MEASURE_PITCH_HZ };
+                self.set_vfo(dial + rig::audio_offset(self.mode));
+            } else {
+                self.set_vfo(target);
+            }
             let (tx, rx) = mpsc::sync_channel(LISTEN_QUEUE);
             // Replaces a job still running: its channel closes and it stops.
             self.send(Command::Subscribe(CLASSIFY_ID, tx));
             let width = signal.map_or(3e3, |s| s.bandwidth_hz);
-            self.classifying = Some(classify::spawn_job(rx, target - self.lo(), width, self.lo()));
+            // The radio's sound holds only its filter's band, around the signal as placed above.
+            let passband = self.is_rig().then_some((-RIG_MEASURE_BAND_HZ, RIG_MEASURE_BAND_HZ));
+            self.classifying = Some(classify::spawn_job(rx, target - self.lo(), width, self.lo(), passband));
             self.classification = None;
         } else {
             let hz = match signal {
@@ -2108,6 +2121,8 @@ fn reason_text(r: Reason, t: &Strings) -> &'static str {
         Reason::Keyed => 6,
         Reason::BandPlan => 7,
         Reason::VoicePitch => 8,
+        Reason::TonePair => 9,
+        Reason::SymbolRate => 10,
     };
     t.reasons[i]
 }

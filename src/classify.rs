@@ -46,7 +46,15 @@ pub enum Reason {
     BandPlan,
     /// The SSB carrier was placed from the harmonics of the speaker's voice.
     VoicePitch,
+    /// Two tones a standard RTTY shift apart.
+    TonePair,
+    /// The amplitude dips at PSK31's 31.25 baud.
+    SymbolRate,
 }
+
+/// Envelope line at the PSK31 symbol rate over the envelope's spectrum nearby (dB) for
+/// PSK31 to be recognised.
+const SYMBOL_LINE_DB: f32 = 10.0;
 
 /// Measurements of a signal (frequencies relative to the analysis centre, Hz).
 #[derive(Clone, Copy, Debug, Default)]
@@ -68,6 +76,11 @@ pub struct Features {
     pub envelope_cv: f32,
     /// Share of time the (smoothed) amplitude is under a third of its peak.
     pub off_fraction: f32,
+    /// Centre and spacing (Hz) of two tones a standard RTTY shift apart that carry the
+    /// signal, with a dip between them and nothing else beside.
+    pub tone_pair: Option<(f64, f64)>,
+    /// Line in the envelope's spectrum at PSK31's symbol rate over its surroundings (dB).
+    pub symbol_line_db: f32,
 }
 
 impl Features {
@@ -91,7 +104,9 @@ pub struct Classification {
 /// Measures `samples` (complex baseband at `rate`, the signal near 0 Hz). The signal is
 /// looked for only within `focus_hz` of the centre: the analysis band also holds the
 /// neighbours, and a stronger one (a beacon 18 kHz away) must not be taken instead.
-pub fn measure(samples: &[Complex<f32>], rate: f64, focus_hz: f64) -> Option<Features> {
+/// `passband` (Hz from the centre) is the part that carries anything at all: a radio's
+/// sound holds only its audio filter's band, the rest is silent.
+pub fn measure(samples: &[Complex<f32>], rate: f64, focus_hz: f64, passband: Option<(f64, f64)>) -> Option<Features> {
     let n = ((rate * ANALYSIS_SECONDS / SPECTRA) as usize).next_power_of_two().clamp(512, 1 << 16);
     if samples.len() < 2 * n {
         return None;
@@ -101,12 +116,22 @@ pub fn measure(samples: &[Complex<f32>], rate: f64, focus_hz: f64) -> Option<Fea
     let db = spectrum.take()?;
     let bin = rate / n as f64;
     let freq = |i: usize| (i as f64 - n as f64 / 2.0) * bin;
-    let power: Vec<f64> = db.iter().map(|&d| 10f64.powf(d as f64 / 10.0)).collect();
+    let mut power: Vec<f64> = db.iter().map(|&d| 10f64.powf(d as f64 / 10.0)).collect();
+    let inside = |i: usize| passband.is_none_or(|(a, b)| (a..=b).contains(&freq(i)));
     // Most of the analysis band is noise: its median is the noise level. (A low percentile
     // put the level under the noise's own ripple, and noise then passed for signal.)
-    let mut sorted = power.clone();
+    let mut sorted: Vec<f64> = (0..n).filter(|&i| inside(i)).map(|i| power[i]).collect();
+    if sorted.is_empty() {
+        return None;
+    }
     sorted.sort_by(f64::total_cmp);
     let noise = sorted[sorted.len() / 2].max(1e-30);
+    // Outside the passband, as if there were only noise.
+    for (i, p) in power.iter_mut().enumerate() {
+        if !inside(i) {
+            *p = noise;
+        }
+    }
     // For the edges, the spectrum smoothed over ~25 Hz: few spectra are averaged, so
     // single noise bins jump several dB.
     let half_window = ((12.5 / bin).round() as usize).max(1);
@@ -186,10 +211,47 @@ pub fn measure(samples: &[Complex<f32>], rate: f64, focus_hz: f64) -> Option<Fea
     let mean = env.iter().sum::<f32>() / env.len().max(1) as f32;
     let var = env.iter().map(|e| (e - mean) * (e - mean)).sum::<f32>() / env.len().max(1) as f32;
     // Keying shows in the amplitude smoothed over ~10 ms.
-    let smooth = ((rate * 0.01) as usize).max(1);
-    let slow: Vec<f32> = env.chunks(smooth).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect();
+    let chunk = ((rate * 0.01) as usize).max(1);
+    let slow: Vec<f32> = env.chunks(chunk).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect();
     let top = slow.iter().copied().fold(0.0f32, f32::max);
     let off = slow.iter().filter(|&&v| v < top / 3.0).count() as f32 / slow.len().max(1) as f32;
+    let symbol_line_db = symbol_line(&slow, rate / chunk as f64);
+
+    // RTTY: two tones a standard shift apart holding most of the power, with a dip between
+    // them and no third line beside (two neighbouring voice harmonics have one).
+    let index = |hz: f64| ((hz / bin).round() as isize + (n / 2) as isize).clamp(0, n as isize - 1) as usize;
+    let sum = |from: f64, to: f64| (index(from)..=index(to)).map(excess).sum::<f64>();
+    let max_smooth = |from: usize, to: usize| (from..=to).map(|i| smooth[i]).fold(0.0, f64::max);
+    let mut tone_pair: Option<(f64, f64, f64)> = None;
+    for &shift in &crate::rtty::SHIFTS {
+        let tol = (shift * 0.1).max(2.0 * bin);
+        let half = (shift * 0.25).max(30.0);
+        for sign in [-1.0, 1.0] {
+            let p = freq(peak);
+            let guess = p + sign * shift;
+            let (g_lo, g_hi) = (index(guess - tol), index(guess + tol));
+            let Some(other) = (g_lo..=g_hi).max_by(|&a, &b| smooth[a].total_cmp(&smooth[b])) else { continue };
+            // A tone of its own, not the skirt of a line just outside.
+            if other == g_lo || other == g_hi {
+                continue;
+            }
+            let (t_lo, t_hi) = (p.min(freq(other)), p.max(freq(other)));
+            let weaker = smooth[peak].min(smooth[other]);
+            let balanced = weaker * 10.0 >= smooth[peak].max(smooth[other]) && weaker > noise * 10.0;
+            let mid = (t_lo + t_hi) / 2.0;
+            let (v_lo, v_hi) = (index(mid - shift / 8.0), index(mid + shift / 8.0));
+            let valley = (v_lo..=v_hi).map(|i| smooth[i]).sum::<f64>() / (v_hi - v_lo + 1) as f64;
+            let pair = sum(t_lo - half, t_lo + half) + sum(t_hi - half, t_hi + half);
+            let (r_lo, r_hi) = (index(t_lo - half).min(lo), index(t_hi + half).max(hi));
+            let share = pair / (r_lo..=r_hi).map(excess).sum::<f64>().max(1e-30);
+            let reach = shift + half;
+            let third = max_smooth(index(t_lo - reach), index(t_lo - half).saturating_sub(1))
+                .max(max_smooth((index(t_hi + half) + 1).min(n - 1), index(t_hi + reach)));
+            if balanced && valley * 4.0 < weaker && share >= 0.6 && third * 6.0 < weaker && tone_pair.is_none_or(|b| pair > b.0) {
+                tone_pair = Some((pair, mid, shift));
+            }
+        }
+    }
 
     Some(Features {
         outer_width_hz: outer_width,
@@ -202,7 +264,44 @@ pub fn measure(samples: &[Complex<f32>], rate: f64, focus_hz: f64) -> Option<Fea
         centroid: ((centroid_bin - lo as f64) / width_bins) as f32,
         envelope_cv: if mean > 0.0 { var.sqrt() / mean } else { 1.0 },
         off_fraction: off,
+        tone_pair: tone_pair.map(|(_, c, s)| (c, s)),
+        symbol_line_db,
     })
+}
+
+/// How far the line at PSK31's symbol rate stands over the rest of the envelope's
+/// spectrum (dB), from the envelope `slow` sampled at `rate`. Phase reversals make the
+/// amplitude dip at the symbol boundaries, in step with the 31.25 Hz clock; the line must
+/// be the strongest near that rate (a keyed carrier's harmonics are not exactly on it).
+fn symbol_line(slow: &[f32], rate: f64) -> f32 {
+    let baud = crate::psk::BAUD;
+    if slow.len() < 32 || rate < 2.4 * baud {
+        return 0.0;
+    }
+    let mean = slow.iter().sum::<f32>() / slow.len() as f32;
+    let power = |f: f64| {
+        let w = 2.0 * std::f64::consts::PI * f / rate;
+        let (re, im) = slow.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, &v)| {
+            let v = (v - mean) as f64;
+            (re + v * (w * i as f64).cos(), im - v * (w * i as f64).sin())
+        });
+        re * re + im * im
+    };
+    let near: Vec<(f64, f64)> = (0..=70).map(|k| baud - 3.5 + k as f64 * 0.1).map(|f| (f, power(f))).collect();
+    let (top_f, top) = near.iter().copied().fold((0.0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+    if (top_f - baud).abs() > 0.5 {
+        return 0.0;
+    }
+    let mut around: Vec<f64> = (0..=130)
+        .map(|k| 12.0 + k as f64 * 0.25)
+        .filter(|f| (f - baud).abs() > 2.0 && *f < rate * 0.45)
+        .map(power)
+        .collect();
+    if around.is_empty() {
+        return 0.0;
+    }
+    around.sort_by(f64::total_cmp);
+    (10.0 * (top / around[around.len() / 2].max(1e-30)).log10()) as f32
 }
 
 /// Decides the mode. `center_hz` is the absolute frequency of the analysis centre.
@@ -233,6 +332,16 @@ pub fn decide(f: &Features, center_hz: f64) -> Classification {
         let center = abs((f.lo_hz + f.hi_hz) / 2.0);
         let bw = if mode == Mode::Wfm { 180e3 } else { 25e3 };
         (mode, if constant_envelope { 0.9 } else { 0.7 }, mode.round_to_channel(center), bw)
+    } else if let Some((center, shift)) = f.tone_pair {
+        // RTTY: the decoder finds the exact tones, shift and speed itself.
+        reasons.push(Reason::TonePair);
+        let (lo, hi) = Mode::Rtty.bandwidth_range();
+        (Mode::Rtty, 0.8, abs(center), (shift + 300.0).clamp(lo, hi))
+    } else if f.symbol_line_db >= SYMBOL_LINE_DB && width < 300.0 {
+        // PSK31: narrow, its amplitude dipping in step with the symbol clock (which made
+        // it look keyed, like CW).
+        reasons.push(Reason::SymbolRate);
+        (Mode::Psk, 0.8, abs((f.lo_hz + f.hi_hz) / 2.0), Mode::Psk.default_bandwidth())
     } else if width < 400.0
         || (f.carrier_fraction > 0.75 && width < 1.5e3)
         // A keyed carrier is CW, whatever the converter's phase noise spreads around it
@@ -428,15 +537,15 @@ pub fn ssb_pitch_offset(samples: &[Complex<f32>], rate: f64, dial_hz: f64, upper
 /// Collects the signal around `hz` (receiver frequency) from source blocks and classifies
 /// it. `width_hz` is the rough width seen on the spectrum; `lo_hz` the converter offset,
 /// added to give radio frequencies (for the band plan and the result). Returns None if
-/// the band moved away meanwhile.
-pub fn spawn_job(blocks: Receiver<Block>, hz: f64, width_hz: f64, lo_hz: f64) -> Receiver<Option<Classification>> {
+/// the band moved away meanwhile. `passband`: see `measure`.
+pub fn spawn_job(blocks: Receiver<Block>, hz: f64, width_hz: f64, lo_hz: f64, passband: Option<(f64, f64)>) -> Receiver<Option<Classification>> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("classify".into())
         .spawn(move || {
             let verdict = collect(blocks, hz, width_hz).and_then(|(samples, rate)| {
-                let c = classify_samples(&samples, rate, hz + lo_hz, width_hz);
-                save_analysis(&samples, rate, hz + lo_hz, width_hz, c.as_ref());
+                let c = classify_samples(&samples, rate, hz + lo_hz, width_hz, passband);
+                save_analysis(&samples, rate, hz + lo_hz, width_hz, passband, c.as_ref());
                 c
             });
             let _ = tx.send(verdict);
@@ -461,7 +570,7 @@ pub fn analysis_dir() -> Option<std::path::PathBuf> {
 
 /// Writes the analysed samples (cf32_le) and a description of them; the oldest beyond
 /// `KEEP_ANALYSES` are removed. Failures are ignored: this only serves diagnosis.
-fn save_analysis(samples: &[Complex<f32>], rate: f64, center_hz: f64, width_hz: f64, verdict: Option<&Classification>) {
+fn save_analysis(samples: &[Complex<f32>], rate: f64, center_hz: f64, width_hz: f64, passband: Option<(f64, f64)>, verdict: Option<&Classification>) {
     let Some(dir) = analysis_dir() else { return };
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -470,7 +579,11 @@ fn save_analysis(samples: &[Complex<f32>], rate: f64, center_hz: f64, width_hz: 
     let name = format!("{stamp}_{:.0}Hz", center_hz);
     let bytes: Vec<u8> = samples.iter().flat_map(|z| [z.re.to_le_bytes(), z.im.to_le_bytes()].concat()).collect();
     let _ = std::fs::write(dir.join(format!("{name}.cf32")), bytes);
-    let text = format!("rate={rate}\ncenter_hz={center_hz}\nwidth_hz={width_hz}\nverdict={verdict:?}\n");
+    let mut text = format!("rate={rate}\ncenter_hz={center_hz}\nwidth_hz={width_hz}\n");
+    if let Some((a, b)) = passband {
+        text += &format!("passband_lo_hz={a}\npassband_hi_hz={b}\n");
+    }
+    text += &format!("verdict={verdict:?}\n");
     let _ = std::fs::write(dir.join(format!("{name}.txt")), text);
     if let Ok(entries) = std::fs::read_dir(&dir) {
         let mut files: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "cf32")).collect();
@@ -482,20 +595,22 @@ fn save_analysis(samples: &[Complex<f32>], rate: f64, center_hz: f64, width_hz: 
     }
 }
 
-/// Reads an analysis saved by `save_analysis`: (samples, rate, center Hz, width Hz).
-pub fn load_analysis(cf32: &std::path::Path) -> Option<(Vec<Complex<f32>>, f64, f64, f64)> {
+/// Reads an analysis saved by `save_analysis`: (samples, rate, center Hz, width Hz, passband).
+#[allow(clippy::type_complexity)]
+pub fn load_analysis(cf32: &std::path::Path) -> Option<(Vec<Complex<f32>>, f64, f64, f64, Option<(f64, f64)>)> {
     let bytes = std::fs::read(cf32).ok()?;
     let samples = bytes.chunks_exact(8).map(|c| Complex::new(f32::from_le_bytes(c[0..4].try_into().unwrap()), f32::from_le_bytes(c[4..8].try_into().unwrap()))).collect();
     let text = std::fs::read_to_string(cf32.with_extension("txt")).ok()?;
     let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')?.parse::<f64>().ok());
-    Some((samples, field("rate")?, field("center_hz")?, field("width_hz")?))
+    let passband = field("passband_lo_hz").zip(field("passband_hi_hz"));
+    Some((samples, field("rate")?, field("center_hz")?, field("width_hz")?, passband))
 }
 
 /// Measures and decides, then for SSB places the dial from the voice. `center_hz` is the
 /// radio frequency of the samples' centre.
-pub fn classify_samples(samples: &[Complex<f32>], rate: f64, center_hz: f64, width_hz: f64) -> Option<Classification> {
+pub fn classify_samples(samples: &[Complex<f32>], rate: f64, center_hz: f64, width_hz: f64, passband: Option<(f64, f64)>) -> Option<Classification> {
     let focus = (width_hz / 2.0 + 300.0).max(500.0);
-    let features = measure(samples, rate, focus)?;
+    let features = measure(samples, rate, focus, passband)?;
     // Nothing clearly over the noise where it was clicked: the strongest bin of pure
     // noise stands 5-7 dB over its median, and its flicker would pass for keying.
     if features.snr_db < MIN_SNR_DB {
@@ -586,8 +701,8 @@ mod tests {
         let n = (RATE * ANALYSIS_SECONDS) as usize;
         let samples: Vec<Complex<f32>> =
             noise(n, 0.01).into_iter().enumerate().map(|(i, w)| w + signal(i as f64 / RATE)).collect();
-        let f = measure(&samples, RATE, 1.8e3).expect("features");
-        let c = classify_samples(&samples, RATE, center, 3e3).expect("classification");
+        let f = measure(&samples, RATE, 1.8e3, None).expect("features");
+        let c = classify_samples(&samples, RATE, center, 3e3, None).expect("classification");
         println!("{f:?}\n→ {c:?}");
         c
     }
@@ -731,6 +846,85 @@ mod tests {
         assert!((c.frequency_hz - 14.0205e6).abs() < 30.0);
     }
 
+    /// Bit `i` of a fixed pseudo-random sequence.
+    fn bit(i: u64) -> bool {
+        (i.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407) >> 33) & 1 == 1
+    }
+
+    /// FSK with continuous phase: random bits at `baud`, tones `shift` apart around `center`.
+    fn rtty(center: f64, shift: f64, baud: f64) -> impl Fn(f64) -> Complex<f32> {
+        let step = 1.0 / RATE;
+        let total = (RATE * ANALYSIS_SECONDS) as usize + 1;
+        let mut phase = 0.0;
+        let phases: Vec<f64> = (0..total)
+            .map(|i| {
+                let t = i as f64 * step;
+                let f = center + if bit((t * baud) as u64) { shift / 2.0 } else { -shift / 2.0 };
+                let p = phase;
+                phase += 2.0 * PI * f * step;
+                p
+            })
+            .collect();
+        move |t: f64| Complex::from_polar(0.3, phases[((t / step).round() as usize).min(total - 1)] as f32)
+    }
+
+    /// PSK31: a reversal (cosine-shaped through zero) for each 0 bit; `idle` sends only 0s.
+    fn psk31(center: f64, idle: bool) -> impl Fn(f64) -> Complex<f32> {
+        let symbol = 1.0 / crate::psk::BAUD;
+        move |t: f64| {
+            let k = (t / symbol) as u64;
+            // Sign before symbol k: one flip for each reversal so far.
+            let flips = |k: u64| (0..k).filter(|&j| idle || !bit(j)).count() % 2 == 1;
+            let before = if flips(k) { -1.0 } else { 1.0 };
+            let reverses = idle || !bit(k);
+            let x = (t - k as f64 * symbol) / symbol;
+            let amp = if reverses { before * (PI * x).cos() } else { before };
+            Complex::from_polar(1.0, (2.0 * PI * center * t) as f32) * (0.3 * amp) as f32
+        }
+    }
+
+    #[test]
+    fn recognises_rtty() {
+        for (shift, baud) in [(170.0, 45.45), (850.0, 50.0), (425.0, 50.0)] {
+            let c = classify(rtty(200.0, shift, baud), 14.08e6);
+            assert_eq!(c.mode, Mode::Rtty, "shift {shift}");
+            assert!(c.reasons.contains(&Reason::TonePair));
+            assert!((c.frequency_hz - 14.0802e6).abs() < 30.0, "shift {shift}: {}", c.frequency_hz);
+        }
+    }
+
+    /// A radio's sound: noise only inside its audio filter (here ±1.4 kHz around the
+    /// signal), silence outside, at the 12 kHz the radio's audio is brought to.
+    #[test]
+    fn recognises_rtty_and_psk_in_a_radios_sound() {
+        let rate = 12e3;
+        let n = (rate * ANALYSIS_SECONDS) as usize;
+        let mut band = Vec::new();
+        FirDecimator::new(&lowpass(1400.0 / rate, taps_for(rate, 200.0, 401)), 1).process(&noise(n + 400, 0.1), &mut band);
+        let band = &band[400..];
+        type Signal = Box<dyn Fn(f64) -> Complex<f32>>;
+        let signals: [(Signal, Mode); 2] =[(Box::new(rtty(40.0, 170.0, 45.45)), Mode::Rtty), (Box::new(psk31(-60.0, false)), Mode::Psk)];
+        for (signal, mode) in signals {
+            let samples: Vec<Complex<f32>> = band.iter().enumerate().map(|(i, w)| w + signal(i as f64 / rate) * 0.2).collect();
+            let passband = Some((-RIG_BAND_HZ, RIG_BAND_HZ));
+            println!("{:?}", measure(&samples, rate, 930.0, passband));
+            let c = classify_samples(&samples, rate, 21.08e6, 1263.0, passband).expect("classification");
+            println!("→ {c:?}");
+            assert_eq!(c.mode, mode);
+        }
+    }
+    const RIG_BAND_HZ: f64 = 1250.0;
+
+    #[test]
+    fn recognises_psk31() {
+        for idle in [true, false] {
+            let c = classify(psk31(-300.0, idle), 14.07e6);
+            assert_eq!(c.mode, Mode::Psk, "idle {idle}");
+            assert!(c.reasons.contains(&Reason::SymbolRate));
+            assert!((c.frequency_hz - 14.0697e6).abs() < 30.0, "idle {idle}: {}", c.frequency_hz);
+        }
+    }
+
     /// On a real receiver: `SEDIR_SOURCE=ip:192.168.1.47 SEDIR_CENTER=100e6
     /// SEDIR_CLASSIFY=96.6,100.3,102.2 cargo test --lib live_classify -- --ignored --nocapture`
     #[test]
@@ -748,7 +942,7 @@ mod tests {
         for (i, mhz) in list.split(',').filter_map(|v| v.trim().parse::<f64>().ok()).enumerate() {
             let (tx, rx) = std::sync::mpsc::sync_channel(32);
             handle.commands.send(Command::Subscribe(10 + i as u32, tx)).unwrap();
-            let result = spawn_job(rx, mhz * 1e6, 150e3, 0.0).recv().unwrap();
+            let result = spawn_job(rx, mhz * 1e6, 150e3, 0.0, None).recv().unwrap();
             let _ = Reason::VoicePitch;
             println!("{mhz} MHz → {result:?}");
         }
@@ -763,9 +957,9 @@ mod tests {
         let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "cf32")).collect();
         files.sort();
         for path in files {
-            let (samples, rate, center, width) = load_analysis(&path).unwrap();
+            let (samples, rate, center, width, passband) = load_analysis(&path).unwrap();
             let focus = (width / 2.0 + 300.0).max(500.0);
-            let f = measure(&samples, rate, focus);
+            let f = measure(&samples, rate, focus, passband);
             println!("\n{} · {:.3} kHz rate · center {:.0} Hz · width {width:.0}", path.file_name().unwrap().to_string_lossy(), rate / 1e3, center);
             println!("  {f:?}");
             if let Some(f) = f {
@@ -776,7 +970,7 @@ mod tests {
                     println!("  pitch correction: {r:?}");
                 }
             }
-            println!("  final: {:?}", classify_samples(&samples, rate, center, width));
+            println!("  final: {:?}", classify_samples(&samples, rate, center, width, passband));
         }
     }
 
@@ -786,7 +980,7 @@ mod tests {
     #[ignore]
     fn analysis_profile() {
         let Some(path) = std::env::var_os("SEDIR_FILE") else { return };
-        let (samples, rate, center, _) = load_analysis(std::path::Path::new(&path)).unwrap();
+        let (samples, rate, center, _, _) = load_analysis(std::path::Path::new(&path)).unwrap();
         let n = 4096;
         let mut s = Spectrum::new(n);
         s.push(&samples);
@@ -817,7 +1011,7 @@ mod tests {
     fn noise_alone_is_not_classified() {
         let n = (RATE * ANALYSIS_SECONDS) as usize;
         let samples = noise(n, 0.01);
-        assert_eq!(classify_samples(&samples, RATE, 10489.8e6, 3e3), None);
+        assert_eq!(classify_samples(&samples, RATE, 10489.8e6, 3e3, None), None);
     }
 
     #[test]
@@ -863,7 +1057,7 @@ mod tests {
                 w + Complex::from_polar(0.3, phase as f32)
             })
             .collect();
-        let f = measure(&samples, rate, 100e3).unwrap();
+        let f = measure(&samples, rate, 100e3, None).unwrap();
         let c = decide(&f, 100.3e6);
         println!("{f:?} → {c:?}");
         assert_eq!(c.mode, Mode::Wfm);
