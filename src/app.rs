@@ -19,6 +19,7 @@ use sedir::ft8::{FT4, FT8};
 use sedir::listen::{ListenSettings, Listener};
 use sedir::radio::Tuning;
 use sedir::rds::RdsInfo;
+use sedir::rig::{self, Rig, RigPort, Sideband};
 use sedir::source::{self, Command, Event, Frame, Handle, Stats, View};
 use sedir::stations::Stations;
 
@@ -181,6 +182,20 @@ pub struct SedirApp {
     audio_error: Option<String>,
 
     logo_tex: TextureHandle,
+
+    /// Connection to a transceiver: the receiver itself, or one linked to another receiver.
+    rig: Option<std::sync::Arc<Rig>>,
+    /// Link a transceiver's dial to the listening frequency of the SDR in use.
+    rig_sync: bool,
+    /// What SeDiR last set on the radio, and what it last saw there (dial, sideband).
+    rig_sent: Option<(f64, Sideband)>,
+    rig_seen: Option<(f64, Option<Sideband>)>,
+    rig_error: Option<String>,
+    /// Samples per second of the stream when not the band shown (a radio's sound).
+    stream_rate: Option<f64>,
+    /// When the receiver opened, and when the last spectrum frame came.
+    opened_at: Option<std::time::Instant>,
+    last_frame_at: Option<std::time::Instant>,
 }
 
 impl SedirApp {
@@ -276,7 +291,16 @@ impl SedirApp {
             waterfall_tex: None,
             signals: Vec::new(),
             frames_since_scan: 0,
+            rig: None,
+            rig_sync: false,
+            rig_sent: None,
+            rig_seen: None,
+            rig_error: None,
+            stream_rate: None,
+            opened_at: None,
+            last_frame_at: None,
         };
+        app.rig_sync = app.settings.rig_sync.unwrap_or(false);
         app.discover(&cc.egui_ctx);
         app
     }
@@ -316,6 +340,91 @@ impl SedirApp {
 
     fn device(&self) -> Option<&DeviceInfo> {
         self.devices.get(self.device_index)
+    }
+
+    /// The receiver is a transceiver (spectrum from its scope, sound from its receiver).
+    fn is_rig(&self) -> bool {
+        self.device().is_some_and(|d| d.kind.is_rig())
+    }
+
+    /// A transceiver that can be linked to the SDR in use.
+    fn linkable_rig(&self) -> Option<&DeviceInfo> {
+        if self.is_rig() { None } else { self.devices.iter().find(|d| d.kind.is_rig()) }
+    }
+
+    /// Keeps the connection to a transceiver while it is the running receiver or linked,
+    /// follows its dial and sideband when they are changed on the radio, and sets them
+    /// from the listening frequency and mode otherwise. The radio's dial is taken first.
+    fn update_rig(&mut self) {
+        let receiver = self.is_rig() && self.handle.is_some();
+        let device = if receiver { self.device() } else if self.rig_sync { self.linkable_rig() } else { None };
+        let port = device.and_then(|d| RigPort::from_args(&d.args));
+        match (&port, &self.rig) {
+            (None, Some(_)) => {
+                self.rig = None;
+                (self.rig_sent, self.rig_seen) = (None, None);
+            }
+            (Some(p), current) if current.as_ref().is_none_or(|r| r.port.path != p.path || r.state().lost) => match rig::connect(p) {
+                Ok(r) => {
+                    self.rig = Some(r);
+                    (self.rig_sent, self.rig_seen, self.rig_error) = (None, None, None);
+                }
+                Err(e) => {
+                    self.rig = None;
+                    self.rig_error = Some(e);
+                    if !receiver {
+                        self.rig_sync = false;
+                    }
+                }
+            },
+            _ => {}
+        }
+        let Some(radio) = self.rig.clone() else { return };
+        // The radio works in the receiver's frequencies when it is the receiver.
+        let lo = if receiver { self.lo() } else { 0.0 };
+        let state = radio.state();
+        if radio.settling() {
+            return;
+        }
+        let Some(dial) = state.dial_hz else { return };
+        let seen = (dial, state.sideband);
+        if self.rig_seen != Some(seen) {
+            self.rig_seen = Some(seen);
+            let ours = self.rig_sent.is_some_and(|(d, sb)| d == dial && Some(sb) == state.sideband);
+            rig::log(|| format!("app seen {seen:?} sent {:?} vfo {} ours {ours}", self.rig_sent, self.vfo_hz));
+            if !ours {
+                // Changed on the radio: SeDiR follows.
+                match state.sideband {
+                    Some(Sideband::Lower) if self.mode != Mode::Lsb => self.set_mode(Mode::Lsb),
+                    Some(Sideband::Upper) if rig::sideband(self.mode) == Sideband::Lower || (receiver && !rig::supports(self.mode)) => {
+                        self.set_mode(Mode::Usb)
+                    }
+                    _ => {}
+                }
+                self.rig_sent = Some((dial, rig::sideband(self.mode)));
+                let hz = dial + rig::audio_offset(self.mode) + lo;
+                if receiver {
+                    self.vfo_hz = hz;
+                    self.center_hz = dial + lo;
+                    self.entry_note = None;
+                } else {
+                    self.set_vfo(hz);
+                }
+                return;
+            }
+        }
+        let target = (rig::dial_for(self.vfo_hz - lo, self.mode), rig::sideband(self.mode));
+        let reachable = (rig::RANGE_HZ.0..=rig::RANGE_HZ.1).contains(&target.0);
+        if reachable && self.rig_sent != Some(target) {
+            rig::log(|| format!("app push {target:?} (sent {:?})", self.rig_sent));
+            let result = radio.set_frequency(target.0).and_then(|_| radio.set_sideband(target.1));
+            self.rig_error = result.err();
+            self.rig_sent = Some(target);
+            self.rig_seen = Some((target.0, Some(target.1)));
+            if receiver {
+                self.center_hz = target.0 + lo;
+            }
+        }
     }
 
     /// Takes the nominal limits of the device and opens the widest band it carries.
@@ -379,15 +488,24 @@ impl SedirApp {
 
     fn start(&mut self, ctx: &egui::Context) {
         let Some(device) = self.device().cloned() else { return };
-        if let Err(note) = self.frequency_note(self.center_hz) {
-            self.entry_note = Some(note);
-            return;
+        if device.kind.is_rig() {
+            // A radio starts where its dial is; SeDiR takes that over once it is read.
+            self.view = View::full(self.sample_rate);
+            (self.rig_sent, self.rig_seen) = (None, None);
+            if !rig::supports(self.mode) {
+                self.set_mode(Mode::Usb);
+            }
+        } else {
+            if let Err(note) = self.frequency_note(self.center_hz) {
+                self.entry_note = Some(note);
+                return;
+            }
+            // A centre saved inside the QO-100 transponder moves clear of it; the view stays.
+            let centre = self.dc_free_centre(self.center_hz);
+            let view_centre = self.center_hz + self.view.offset_hz;
+            self.center_hz = centre;
+            self.view = View { offset_hz: view_centre - centre, span_hz: self.view.span_hz }.clamped(self.sample_rate);
         }
-        // A centre saved inside the QO-100 transponder moves clear of it; the view stays.
-        let centre = self.dc_free_centre(self.center_hz);
-        let view_centre = self.center_hz + self.view.offset_hz;
-        self.center_hz = centre;
-        self.view = View { offset_hz: view_centre - centre, span_hz: self.view.span_hz }.clamped(self.sample_rate);
         let tuning = Tuning { center_hz: self.center_hz - self.lo(), sample_rate: self.sample_rate, gain: self.gain() };
         let ctx = ctx.clone();
         self.handle = Some(source::spawn(device.clone(), tuning, self.view, move || ctx.request_repaint()));
@@ -411,6 +529,9 @@ impl SedirApp {
         self.short_stats = 0;
         self.stats = Stats::default();
         self.frame = None;
+        self.stream_rate = None;
+        self.opened_at = None;
+        self.last_frame_at = None;
         self.settings.device = Some(device.args);
         self.settings.frequency_hz = Some(self.vfo_hz);
         self.settings.save();
@@ -446,7 +567,7 @@ impl SedirApp {
     }
 
     fn set_mode(&mut self, mode: Mode) {
-        if mode == self.mode {
+        if mode == self.mode || (self.is_rig() && !rig::supports(mode)) {
             return;
         }
         self.mode = mode;
@@ -458,7 +579,9 @@ impl SedirApp {
 
     /// Effective converter LO: nominal plus the measured or set error.
     fn lo(&self) -> f64 {
-        self.lo_hz + self.correction_hz
+        // Without a converter there is no oscillator to correct (a correction measured on
+        // QO-100 is kept for when the LNB is chosen again, but not applied).
+        if self.lo_hz == 0.0 { 0.0 } else { self.lo_hz + self.correction_hz }
     }
 
     /// Takes a new LO correction. The receiver stays where it is, so the signal being
@@ -499,8 +622,9 @@ impl SedirApp {
     /// Changes the converter LO. The receiver stays tuned where it is; the radio
     /// frequencies shown move with the LO.
     fn set_converter(&mut self, lo: f64) {
-        let shift = lo - self.lo_hz;
+        let before = self.lo();
         self.lo_hz = lo;
+        let shift = self.lo() - before;
         // A tracker follows one LO; it starts again for the new one.
         if self.beacon.take().is_some() {
             self.send(Command::Unsubscribe(BEACON_ID));
@@ -542,7 +666,8 @@ impl SedirApp {
         self.classifying = None;
         self.send(Command::Unsubscribe(CLASSIFY_ID));
         if let Some(c) = &result {
-            self.set_mode(c.mode);
+            // Through a transceiver only the SSB-based modes can be heard.
+            self.set_mode(if self.is_rig() && !rig::supports(c.mode) { Mode::Usb } else { c.mode });
             let (lo, hi) = c.mode.bandwidth_range();
             self.bandwidth_hz = c.bandwidth_hz.clamp(lo, hi);
             self.set_vfo(c.frequency_hz);
@@ -569,6 +694,8 @@ impl SedirApp {
             match event {
                 Event::Opened(driver) => {
                     self.opened = true;
+                    self.opened_at = Some(std::time::Instant::now());
+                    self.stream_rate = driver.stream_rate;
                     self.driver_model = driver.model;
                     let kind = self.device().map_or(DeviceKind::Other, |d| d.kind);
                     // The HackRF driver reports the synthesiser's range (to 7.25 GHz), wider than the
@@ -599,7 +726,8 @@ impl SedirApp {
     /// band is narrowed to one the measured stream carries, and kept for the device.
     /// Gaps in the sound go with it.
     fn check_stream(&mut self) {
-        if !self.opened || self.stats.measured_rate <= 0.0 {
+        // A radio's sound has its own fixed rate; its band is the scope's.
+        if !self.opened || self.stats.measured_rate <= 0.0 || self.stream_rate.is_some() {
             return;
         }
         if self.stats.measured_rate >= self.sample_rate * STREAM_SHORT {
@@ -646,7 +774,8 @@ impl SedirApp {
     }
 
     fn set_view(&mut self, view: View) {
-        self.view = view.clamped(self.sample_rate);
+        // A radio's scope is shown whole; it moves with the dial.
+        self.view = if self.is_rig() { View::full(self.sample_rate) } else { view.clamped(self.sample_rate) };
         self.send(Command::View(self.view));
     }
 
@@ -680,6 +809,12 @@ impl SedirApp {
     /// Brings `hz` to the middle of the view, retuning the receiver (to a centre clear of
     /// the transponder on QO-100). False when refused.
     fn centre_on(&mut self, hz: f64) -> bool {
+        if self.is_rig() {
+            // The scope is centred on the dial anyway.
+            let ok = self.frequency_note(hz).is_ok();
+            self.set_vfo(hz);
+            return ok;
+        }
         let centre = self.dc_free_centre(hz);
         let ok = self.retune(centre);
         if ok {
@@ -697,6 +832,13 @@ impl SedirApp {
             return;
         }
         self.vfo_hz = hz;
+        if self.is_rig() {
+            // The radio's dial follows (see update_rig), and its scope with it.
+            rig::log(|| format!("app set_vfo {hz} mode {:?}", self.mode));
+            self.entry_note = None;
+            self.center_hz = rig::dial_for(hz - self.lo(), self.mode) + self.lo();
+            return;
+        }
         let (lo, hi) = self.view_range();
         if (lo..=hi).contains(&hz) {
             return;
@@ -728,6 +870,12 @@ impl SedirApp {
     // ---- Spectrum data ----
 
     fn push_frame(&mut self, frame: Frame) {
+        self.last_frame_at = Some(std::time::Instant::now());
+        // A radio's scope width may also be changed on the radio itself.
+        if self.is_rig() && (frame.sample_rate - self.sample_rate).abs() > 1.0 {
+            self.sample_rate = frame.sample_rate;
+            self.view = View::full(frame.sample_rate);
+        }
         // The source works in the receiver's own frequencies; the window in radio frequencies.
         let info = FrameInfo {
             center_hz: frame.center_hz + self.lo(),
@@ -907,6 +1055,7 @@ impl SedirApp {
     fn listen_card(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
         let mut mode = self.mode;
+        let rig = self.is_rig();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for m in Mode::ALL {
@@ -914,7 +1063,8 @@ impl SedirApp {
                 let text = RichText::new(m.name()).monospace().strong().color(if selected { DEEP } else { TEXT });
                 let button = egui::Button::new(text).min_size(vec2(44.0, 26.0)).corner_radius(6);
                 let button = if selected { button.fill(ACCENT) } else { button };
-                if ui.add(button).clicked() {
+                let usable = !rig || rig::supports(m);
+                if ui.add_enabled(usable, button).on_disabled_hover_text(t.rig_mode_unsupported).clicked() {
                     mode = m;
                 }
             }
@@ -1009,7 +1159,12 @@ impl SedirApp {
             });
             if self.ft[k].on && self.opened {
                 let half = self.sample_rate / 2.0;
-                let inside = (self.center_hz - half..self.center_hz + half).contains(&self.ft[k].dial_hz);
+                // Through a radio only the 3 kHz above its dial is heard.
+                let inside = if self.is_rig() {
+                    (self.ft[k].dial_hz - self.center_hz).abs() < 500.0
+                } else {
+                    (self.center_hz - half..self.center_hz + half).contains(&self.ft[k].dial_hz)
+                };
                 if !inside {
                     ui.label(RichText::new(t.ft8_outside).size(12.0).color(WARN));
                 }
@@ -1190,12 +1345,19 @@ impl SedirApp {
         });
 
         if self.device().is_some() {
+            let rig = self.is_rig();
             ui.add_space(6.0);
-            ui.label(t.bandwidth).on_hover_text(t.bandwidth_tooltip);
+            if rig {
+                ui.label(t.rig_span).on_hover_text(t.rig_span_tooltip);
+            } else {
+                ui.label(t.bandwidth).on_hover_text(t.bandwidth_tooltip);
+            }
             let mut rate = self.sample_rate;
-            egui::ComboBox::from_id_salt("rate").width(ui.available_width()).selected_text(freq::rate(rate)).show_ui(ui, |ui| {
+            // A scope width reads ±half, as on the radio.
+            let text = |r: f64| if rig { format!("± {}", freq::short(r / 2.0)) } else { freq::rate(r) };
+            egui::ComboBox::from_id_salt("rate").width(ui.available_width()).selected_text(text(rate)).show_ui(ui, |ui| {
                 for &r in &self.limits.rates {
-                    let label = if r == self.limits.max_rate { format!("{}  ★", freq::rate(r)) } else { freq::rate(r) };
+                    let label = if r == self.limits.max_rate { format!("{}  ★", text(r)) } else { text(r) };
                     ui.selectable_value(&mut rate, r, label);
                 }
             });
@@ -1208,17 +1370,33 @@ impl SedirApp {
                 ui.label(RichText::new(note).size(12.0).color(WARN));
             }
 
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(t.gain);
-                if self.limits.auto_gain && ui.checkbox(&mut self.auto_gain, t.auto_gain).changed() {
+            if rig {
+                self.rig_status(ui);
+            } else {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(t.gain);
+                    if self.limits.auto_gain && ui.checkbox(&mut self.auto_gain, t.auto_gain).changed() {
+                        self.send(Command::Gain(self.gain()));
+                    }
+                });
+                let (lo, hi) = self.limits.gain;
+                let slider = egui::Slider::new(&mut self.gain_db, lo..=hi).step_by(1.0).suffix(" dB");
+                if ui.add_enabled(!self.auto_gain, slider).changed() {
                     self.send(Command::Gain(self.gain()));
                 }
-            });
-            let (lo, hi) = self.limits.gain;
-            let slider = egui::Slider::new(&mut self.gain_db, lo..=hi).step_by(1.0).suffix(" dB");
-            if ui.add_enabled(!self.auto_gain, slider).changed() {
-                self.send(Command::Gain(self.gain()));
+            }
+        }
+
+        // A transceiver beside the SDR: its dial can follow.
+        if let Some(name) = self.linkable_rig().map(|d| d.kind.name()) {
+            ui.add_space(6.0);
+            if ui.checkbox(&mut self.rig_sync, fill(t.rig_sync, &[&name])).on_hover_text(t.rig_sync_tooltip).changed() {
+                self.settings.rig_sync = Some(self.rig_sync);
+                self.settings.save();
+            }
+            if self.rig_sync {
+                self.rig_status(ui);
             }
         }
 
@@ -1232,6 +1410,37 @@ impl SedirApp {
                 self.add_network_device(ui.ctx());
             }
         });
+    }
+
+    /// The linked or receiving transceiver: its dial, and what is wrong if anything.
+    fn rig_status(&self, ui: &mut egui::Ui) {
+        let t = self.t();
+        let model = rig::MODEL;
+        if let Some(e) = &self.rig_error {
+            ui.label(RichText::new(fill(t.error, &[e])).size(12.0).color(BAD));
+            return;
+        }
+        let Some(radio) = &self.rig else { return };
+        let state = radio.state();
+        if let Some(dial) = state.dial_hz {
+            let side = match state.sideband {
+                Some(Sideband::Lower) => " LSB",
+                Some(Sideband::Upper) => " USB",
+                None => "",
+            };
+            ui.label(RichText::new(fill(t.rig_dial, &[&model, &format!("{}{side}", mhz_text(dial))])).size(12.0).monospace().color(MUTED));
+        }
+        // Outside the radio's range (linked to an SDR elsewhere): it stays where it is.
+        let lo = if self.is_rig() { self.lo() } else { 0.0 };
+        let dial = rig::dial_for(self.vfo_hz - lo, self.mode);
+        if !(rig::RANGE_HZ.0..=rig::RANGE_HZ.1).contains(&dial) {
+            ui.label(RichText::new(fill(t.rig_out_of_range, &[&model])).size(12.0).color(WARN));
+        }
+        // Receiving, but no sweeps a few seconds after opening: the radio's CI-V settings.
+        let since = |at: Option<std::time::Instant>| at.map_or(f64::INFINITY, |a| a.elapsed().as_secs_f64());
+        if self.is_rig() && self.opened && since(self.opened_at) > 3.0 && since(self.last_frame_at) > 3.0 {
+            ui.label(RichText::new(fill(t.rig_no_scope, &[&model])).size(12.0).color(WARN));
+        }
     }
 
     fn frequency_card(&mut self, ui: &mut egui::Ui) {
@@ -1313,7 +1522,8 @@ impl SedirApp {
 
     fn view_card(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
-        ui.horizontal(|ui| {
+        // A radio's scope width is chosen in the receiver card.
+        if !self.is_rig() { ui.horizontal(|ui| {
             ui.label(t.span);
             let full = self.view.span_hz >= self.sample_rate * 0.999;
             let label = if full { format!("{} ({})", t.full_span, freq::short(self.sample_rate)) } else { freq::short(self.view.span_hz) };
@@ -1331,7 +1541,7 @@ impl SedirApp {
             if span != self.view.span_hz {
                 self.zoom_to(span, self.vfo_hz);
             }
-        });
+        }); }
         ui.horizontal(|ui| {
             ui.label(t.threshold).on_hover_text(t.threshold_tooltip);
             if ui.add(egui::Slider::new(&mut self.threshold_db, 3.0..=25.0).step_by(1.0).suffix(" dB")).changed() {
@@ -1583,7 +1793,11 @@ impl SedirApp {
             return;
         }
         // Dragging moves the visible band: inside the received band while zoomed, by retuning otherwise.
-        if response.dragged() && response.drag_delta().x != 0.0 {
+        if response.dragged() && response.drag_delta().x != 0.0 && self.is_rig() {
+            // Dragging a radio's scope turns its dial, as its own knob would.
+            let shift = -(response.drag_delta().x as f64) * hz_per_px;
+            self.set_vfo((self.vfo_hz + shift).round());
+        } else if response.dragged() && response.drag_delta().x != 0.0 {
             let shift = -(response.drag_delta().x as f64) * hz_per_px;
             let wanted = self.view.offset_hz + shift;
             let room = (self.sample_rate - self.view.span_hz) / 2.0;
@@ -1721,6 +1935,9 @@ impl SedirApp {
                 (MUTED, t.stopped.to_string())
             } else if !self.opened {
                 (WARN, fill(t.opening, &[&label]))
+            } else if self.is_rig() {
+                let span = format!("± {}", freq::short(self.sample_rate / 2.0));
+                (GOOD, fill(t.rig_running, &[&rig::MODEL, &freq::short(self.center_hz), &span]))
             } else {
                 let kind = self.device().map_or("", |d| d.kind.name());
                 (GOOD, fill(t.running, &[&kind, &freq::rate(self.sample_rate), &freq::short(self.center_hz)]))
@@ -1728,7 +1945,8 @@ impl SedirApp {
             dot(ui, color);
             ui.label(RichText::new(text).size(12.0).color(if self.error.is_some() { BAD } else { MUTED }));
             if self.opened && self.stats.measured_rate > 0.0 {
-                let percent = (self.stats.measured_rate / self.sample_rate * 100.0).min(100.0);
+                let expected = self.stream_rate.unwrap_or(self.sample_rate);
+                let percent = (self.stats.measured_rate / expected * 100.0).min(100.0);
                 let c = if percent >= 98.0 { GOOD } else if percent >= 90.0 { WARN } else { BAD };
                 ui.add_space(12.0);
                 ui.label(RichText::new(fill(t.stream, &[&freq::rate(self.stats.measured_rate), &format!("{percent:.0}")])).size(12.0).color(c))
@@ -1775,6 +1993,7 @@ impl eframe::App for SedirApp {
         self.poll_events();
         self.poll_classification();
         self.update_beacon_tracker();
+        self.update_rig();
         self.sync_listener();
         // The FT8/FT4 decoders work in the receiver's own frequencies.
         let lo = self.lo();

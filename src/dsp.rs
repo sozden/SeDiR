@@ -126,6 +126,68 @@ impl DcBlocker {
     }
 }
 
+/// Turns a radio's demodulated SSB audio into IQ: the audio is brought down to about
+/// `out_rate` and made analytic with a Hilbert filter, so a tone `f` Hz above the dial
+/// becomes a complex tone at +f (at −f for the lower sideband, which the radio flips).
+/// The demodulators then treat it like any other band centred on the dial.
+pub struct AudioToIq {
+    decimate: crate::demod::FirDecimator<f32>,
+    hilbert: crate::demod::FirDecimator<f32>,
+    delay: crate::demod::FirDecimator<f32>,
+    pub out_rate: f64,
+    pub lower: bool,
+    a: Vec<f32>,
+    i: Vec<f32>,
+    q: Vec<f32>,
+}
+
+/// Hilbert filter length (odd): flat from ~150 Hz at 12 kS/s.
+const HILBERT_TAPS: usize = 127;
+
+impl AudioToIq {
+    pub fn new(audio_rate: f64, out_rate: f64) -> Self {
+        use crate::demod::{FirDecimator, lowpass, taps_for};
+        let factor = (audio_rate / out_rate).round().max(1.0) as usize;
+        let rate = audio_rate / factor as f64;
+        let cut = 0.42 * rate;
+        let decimate = FirDecimator::new(&lowpass(cut / audio_rate, taps_for(audio_rate, 0.08 * rate, 401)), factor);
+        let mid = HILBERT_TAPS / 2;
+        let hilbert: Vec<f32> = (0..HILBERT_TAPS)
+            .map(|n| {
+                let k = n as f64 - mid as f64;
+                // FirDecimator runs its taps oldest sample first (time-reversed), so the
+                // odd response 2/(πk) goes in negated.
+                let ideal = if (n as isize - mid as isize) % 2 == 0 { 0.0 } else { -2.0 / (std::f64::consts::PI * k) };
+                let x = 2.0 * std::f64::consts::PI * (n + 1) as f64 / (HILBERT_TAPS + 1) as f64;
+                (ideal * (0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos())) as f32
+            })
+            .collect();
+        let mut delay = vec![0.0; HILBERT_TAPS];
+        delay[mid] = 1.0;
+        Self {
+            decimate,
+            hilbert: FirDecimator::new(&hilbert, 1),
+            delay: FirDecimator::new(&delay, 1),
+            out_rate: rate,
+            lower: false,
+            a: Vec::new(),
+            i: Vec::new(),
+            q: Vec::new(),
+        }
+    }
+
+    pub fn process(&mut self, audio: &[f32], out: &mut Vec<Complex<f32>>) {
+        self.a.clear();
+        self.decimate.process(audio, &mut self.a);
+        self.i.clear();
+        self.q.clear();
+        self.delay.process(&self.a, &mut self.i);
+        self.hilbert.process(&self.a, &mut self.q);
+        let sign = if self.lower { -1.0 } else { 1.0 };
+        out.extend(self.i.iter().zip(&self.q).map(|(&i, &q)| Complex::new(i, sign * q)));
+    }
+}
+
 /// FFT size that gives about `points` bins across the visible `span` (power of two).
 pub fn fft_size_for(sample_rate: f64, span: f64, points: usize) -> usize {
     let wanted = (sample_rate / span.max(1.0) * points as f64).max(1024.0);
@@ -168,6 +230,29 @@ mod tests {
         let mut x = vec![Complex::new(0.3, -0.2); 400_000];
         DcBlocker::new(1e-4).process(&mut x);
         assert!(x.last().unwrap().norm() < 1e-3);
+    }
+
+    /// A 1 kHz tone in the audio comes out at +1 kHz (−1 kHz on the lower sideband),
+    /// with the mirror image far down.
+    #[test]
+    fn audio_becomes_one_sided_iq() {
+        for lower in [false, true] {
+            let mut conv = AudioToIq::new(48_000.0, 12_000.0);
+            conv.lower = lower;
+            assert_eq!(conv.out_rate, 12_000.0);
+            let audio: Vec<f32> = (0..48_000).map(|n| (2.0 * PI * 1000.0 * n as f32 / 48_000.0).sin() * 0.5).collect();
+            let mut iq = Vec::new();
+            conv.process(&audio, &mut iq);
+            assert!((11_900..=12_000).contains(&iq.len()), "{} samples", iq.len());
+            let mut s = Spectrum::new(1200);
+            s.push(&iq[600..]);
+            let db = s.take().unwrap();
+            // 10 Hz bins, centre at 600.
+            let (plus, minus) = (db[700], db[500]);
+            let (wanted, image) = if lower { (minus, plus) } else { (plus, minus) };
+            assert!(wanted > -10.0, "tone at {wanted} dB");
+            assert!(wanted - image > 40.0, "image only {} dB down", wanted - image);
+        }
     }
 
     #[test]

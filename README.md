@@ -29,6 +29,9 @@ is recognised, tuned and demodulated.
   LNB's error and drift continuously (also the receiver's own crystal error). FT8 and FT4
   are on 10489.540 MHz. The receiver is centred just below the transponder, so its DC
   spike stays out of the signals.
+- **Icom IC-7300** over its USB cable: as a receiver (spectrum from its scope, listening
+  and decoding from its sound), or linked to an SDR so that the radio's dial and SeDiR's
+  listening frequency follow each other.
 - Text size follows the screen (A− / A+ or Ctrl +/− to change); English and Turkish.
 
 ## Receivers
@@ -46,6 +49,24 @@ is narrowed by itself to one it carries, and kept for that receiver.
 
 SeDiR never switches on a receiver's own bias-tee (antenna power). Feed an LNB or a preamp
 from an external bias-tee that blocks the DC towards the receiver.
+
+## Icom IC-7300
+
+Connect the radio's USB cable; SeDiR finds it on its serial port (CI-V, any speed) and
+uses its USB sound device ("USB Audio CODEC").
+
+- **As the receiver** (pick "IC-7300 · COMx"): the spectrum and waterfall come from the
+  radio's scope (±2.5 to ±500 kHz, a few sweeps a second), centred on its dial. Listening
+  and decoding (USB, LSB, CW, RTTY, PSK31, FT8/FT4) use the radio's SSB sound, so only the
+  ~3 kHz above the dial is heard: clicking a signal tunes the radio there. Turning the
+  radio's knob moves SeDiR with it. AM and FM are not offered this way.
+- **Linked to an SDR**: with another receiver selected, tick "Link the IC-7300". Click a
+  signal and the radio goes there; tune the radio and SeDiR follows (30 kHz – 74.8 MHz).
+
+SeDiR only receives: it never sends a transmit command, and holds the port's RTS and DTR
+lines off. It sets the radio's sideband (USB/LSB, filter 1) only when it has to change it.
+If no scope data arrives: on the radio, MENU › SET › Connectors › CI-V, set CI-V USB Port
+to "Unlink from [REMOTE]" and CI-V USB Baud Rate to 115200.
 
 ## Windows
 
@@ -134,6 +155,9 @@ tıklayınca türü tanınır, ayarlanır ve demodüle edilir.
 - **QO-100:** LNB dönüştürücü ayarı ve alt CW beacon'ına kilitlenme; LNB'nin hatası ve
   kayması (alıcının kendi kristal hatası da) sürekli düzeltilir. FT8 ve FT4 10489.540 MHz'te.
   Alıcının merkezi transponderin hemen altına alınır, merkezdeki DC çukuru sinyallere düşmez.
+- **Icom IC-7300** USB kablosuyla: alıcı olarak (spektrum scope'undan, dinleme ve çözme
+  sesinden) ya da bir SDR'ye bağlı olarak; telsizin dial'ı ile SeDiR'in dinleme frekansı
+  birbirini izler.
 - Yazı boyutu ekrana göre seçilir (A− / A+ ya da Ctrl +/− ile değişir); Türkçe ve İngilizce.
 
 ### Alıcılar
@@ -151,6 +175,25 @@ taşıyabileceği bir genişliğe daraltılır ve o alıcı için hatırlanır.
 
 SeDiR alıcının kendi bias-tee'sini (anten beslemesi) hiçbir zaman açmaz. LNB'yi ya da ön
 yükselteci, alıcı tarafına DC geçirmeyen harici bir bias-tee ile besleyin.
+
+### Icom IC-7300
+
+Telsizin USB kablosunu takın; SeDiR onu seri portunda (CI-V, hız fark etmez) bulur ve USB
+ses cihazını ("USB Audio CODEC") kullanır.
+
+- **Alıcı olarak** ("IC-7300 · COMx"i seçin): spektrum ve şelale telsizin scope'undan gelir
+  (±2.5 – ±500 kHz, saniyede birkaç tarama), dial'a ortalanır. Dinleme ve çözme (USB, LSB,
+  CW, RTTY, PSK31, FT8/FT4) telsizin SSB sesiyle yapılır, yani yalnızca dial'ın ~3 kHz
+  üstü duyulur: bir sinyale tıklayınca telsiz oraya ayarlanır. Telsizin düğmesini
+  çevirince SeDiR de kayar. AM ve FM bu yolla sunulmaz.
+- **Bir SDR'ye bağlı**: başka bir alıcı seçiliyken "IC-7300 ile frekansı eşle"yi
+  işaretleyin. Bir sinyale tıklayınca telsiz oraya gider, telsizi çevirince SeDiR izler
+  (30 kHz – 74.8 MHz).
+
+SeDiR yalnızca alır: hiçbir zaman gönderme komutu yollamaz, portun RTS ve DTR hatlarını
+kapalı tutar. Telsizin yan bandını (USB/LSB, filtre 1) yalnızca değişmesi gerektiğinde
+ayarlar. Scope verisi gelmezse telsizde MENU › SET › Connectors › CI-V altında CI-V USB
+Port'u "Unlink from [REMOTE]", CI-V USB Baud Rate'i 115200 yapın.
 
 ### Windows
 

@@ -170,6 +170,20 @@ pub struct Strings {
     pub beacon_locked: &'static str,
     pub beacon_not_found: &'static str,
     pub beacon_outside: &'static str,
+    pub rig_span: &'static str,
+    pub rig_span_tooltip: &'static str,
+    /// {} = model, {} = dial, {} = scope width.
+    pub rig_running: &'static str,
+    /// {} = model.
+    pub rig_no_scope: &'static str,
+    /// {} = model.
+    pub rig_sync: &'static str,
+    pub rig_sync_tooltip: &'static str,
+    /// {} = model, {} = dial.
+    pub rig_dial: &'static str,
+    /// {} = model.
+    pub rig_out_of_range: &'static str,
+    pub rig_mode_unsupported: &'static str,
 }
 
 pub static EN: Strings = Strings {
@@ -294,6 +308,15 @@ pub static EN: Strings = Strings {
     beacon_locked: "Locked · {} dB",
     beacon_not_found: "Beacon not found (too weak, or more than 15 kHz off?)",
     beacon_outside: "The beacon is outside the received band",
+    rig_span: "Scope width",
+    rig_span_tooltip: "Width of the radio's spectrum scope, centred on its dial. The spectrum and waterfall come from the scope; listening and decoding use the radio's USB sound (about 3 kHz above the dial).",
+    rig_running: "{} · dial {} · scope {}",
+    rig_no_scope: "No scope data from the {}. On the radio: MENU › SET › Connectors › CI-V: set CI-V USB Port to “Unlink from [REMOTE]” and CI-V USB Baud Rate to 115200.",
+    rig_sync: "Link the {} (frequency both ways)",
+    rig_sync_tooltip: "SeDiR's listening frequency and the radio's dial follow each other: click a signal and the radio goes there; turn the radio's knob and SeDiR follows. The radio's sideband follows the mode. SeDiR never switches the radio to transmit.",
+    rig_dial: "{}: {}",
+    rig_out_of_range: "The {} cannot tune to this frequency",
+    rig_mode_unsupported: "Not with a transceiver: SeDiR hears it through the radio's SSB sound",
 };
 
 pub static TR: Strings = Strings {
@@ -418,6 +441,15 @@ pub static TR: Strings = Strings {
     beacon_locked: "Kilitli · {} dB",
     beacon_not_found: "Beacon bulunamadı (çok zayıf ya da 15 kHz'ten fazla kayık?)",
     beacon_outside: "Beacon alınan bandın dışında",
+    rig_span: "Scope genişliği",
+    rig_span_tooltip: "Telsizin spektrum scope'unun dial'a ortalanmış genişliği. Spektrum ve şelale scope'tan gelir; dinleme ve çözme telsizin USB sesiyle yapılır (dial'ın yaklaşık 3 kHz üstü).",
+    rig_running: "{} · dial {} · scope {}",
+    rig_no_scope: "{} scope verisi göndermiyor. Telsizde: MENU › SET › Connectors › CI-V: CI-V USB Port'u “Unlink from [REMOTE]”, CI-V USB Baud Rate'i 115200 yapın.",
+    rig_sync: "{} ile frekansı eşle (iki yönlü)",
+    rig_sync_tooltip: "SeDiR'in dinleme frekansı ile telsizin dial'ı birbirini izler: bir sinyale tıklayınca telsiz oraya gider, telsizin düğmesini çevirince SeDiR izler. Telsizin yan bandı türe göre ayarlanır. SeDiR telsizi hiçbir zaman göndermeye geçirmez.",
+    rig_dial: "{}: {}",
+    rig_out_of_range: "{} bu frekansa çıkamaz",
+    rig_mode_unsupported: "Telsizle olmaz: SeDiR telsizin SSB sesini dinler",
 };
 
 #[cfg(test)]

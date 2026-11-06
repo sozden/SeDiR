@@ -4,6 +4,7 @@
 pub mod audio;
 pub mod bandplan;
 pub mod beacon;
+pub mod civ;
 pub mod classify;
 pub mod cw;
 pub mod demod;
@@ -17,6 +18,8 @@ pub mod listen;
 pub mod psk;
 pub mod radio;
 pub mod rds;
+pub mod rig;
 pub mod rtty;
+pub mod serial;
 pub mod source;
 pub mod stations;

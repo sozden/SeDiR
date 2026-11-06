@@ -24,6 +24,9 @@ pub struct DriverInfo {
     pub rate_range: Option<(f64, f64)>,
     /// Hardware description, e.g. the RTL-SDR tuner or the Pluto model.
     pub model: String,
+    /// Samples per second of the stream when it differs from the band shown (a radio:
+    /// its sound, while the spectrum comes from its scope).
+    pub stream_rate: Option<f64>,
 }
 
 pub enum Radio {
@@ -46,6 +49,7 @@ impl Radio {
                     frequency_range: device.frequency_range(Rx, 0).ok().as_deref().and_then(span),
                     rate_range: device.get_sample_rate_range(Rx, 0).ok().as_deref().and_then(span),
                     model: device.hardware_key().unwrap_or_default(),
+                    stream_rate: None,
                 };
                 let stream = device.rx_stream::<Complex<f32>>(&[0]).map_err(|e| e.to_string())?;
                 (Radio::Soapy { device, stream, kind: info.kind }, driver)
@@ -53,9 +57,10 @@ impl Radio {
             Backend::Iio => {
                 let radio = IioRadio::open(&info.args)?;
                 let id = radio.identity();
-                let driver = DriverInfo { frequency_range: id.frequency_range, rate_range: id.rate_range, model: id.model };
+                let driver = DriverInfo { frequency_range: id.frequency_range, rate_range: id.rate_range, model: id.model, stream_rate: None };
                 (Radio::Iio(radio), driver)
             }
+            Backend::Rig => return Err("a radio is read by source::run_rig".into()),
         };
         radio.set_sample_rate(t.sample_rate)?;
         radio.set_frequency(t.center_hz)?;

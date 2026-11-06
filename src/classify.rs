@@ -531,6 +531,10 @@ fn collect(blocks: Receiver<Block>, hz: f64, width_hz: f64) -> Option<(Vec<Compl
             _ => return None,
         };
         if (hz - block.center_hz).abs() > block.sample_rate / 2.0 {
+            // A radio's dial follows a click a moment later: blocks from before are skipped.
+            if started.elapsed() < Duration::from_secs(1) {
+                continue;
+            }
             return None;
         }
         if chain.as_ref().is_none_or(|c| c.0 != block.center_hz || c.1 != block.sample_rate) {

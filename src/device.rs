@@ -17,6 +17,8 @@ pub const PLUTO_DEFAULT_IP: &str = "192.168.2.1";
 pub enum Backend {
     Soapy,
     Iio,
+    /// A radio over CI-V: scope sweeps for the spectrum, its USB sound for listening.
+    Rig,
 }
 
 /// Receiver kind; sets its nominal limits and how its gain works.
@@ -28,6 +30,8 @@ pub enum DeviceKind {
     Pluto,
     /// LibreSDR and other AD9361 boards (Zynq + AD9361 over Ethernet).
     LibreSdr,
+    /// Icom IC-7300 transceiver (receive only).
+    Ic7300,
     /// Any other SoapySDR device; limits come from its driver.
     Other,
 }
@@ -39,6 +43,7 @@ impl DeviceKind {
             DeviceKind::HackRf => "HackRF",
             DeviceKind::Pluto => "ADALM-Pluto",
             DeviceKind::LibreSdr => "LibreSDR / AD9361",
+            DeviceKind::Ic7300 => crate::rig::MODEL,
             DeviceKind::Other => "SoapySDR",
         }
     }
@@ -46,8 +51,14 @@ impl DeviceKind {
     pub fn backend(self) -> Backend {
         match self {
             DeviceKind::Pluto | DeviceKind::LibreSdr => Backend::Iio,
+            DeviceKind::Ic7300 => Backend::Rig,
             _ => Backend::Soapy,
         }
+    }
+
+    /// A transceiver listened to through its own receiver (not an SDR).
+    pub fn is_rig(self) -> bool {
+        self.backend() == Backend::Rig
     }
 
     /// Nominal limits, used before the device is opened. The driver's own ranges
@@ -97,6 +108,16 @@ impl DeviceKind {
                 auto_gain: true,
                 weak_below_hz: None,
             },
+            // "Rates" are the scope's widths; the gain stays the radio's own (RF gain knob).
+            DeviceKind::Ic7300 => Limits {
+                min_hz: crate::rig::RANGE_HZ.0,
+                max_hz: crate::rig::RANGE_HZ.1,
+                rates: crate::rig::SPANS_HZ.to_vec(),
+                max_rate: crate::rig::DEFAULT_SPAN_HZ,
+                gain: (0.0, 0.0),
+                auto_gain: false,
+                weak_below_hz: None,
+            },
             DeviceKind::Other => Limits {
                 min_hz: 0.0,
                 max_hz: f64::INFINITY,
@@ -115,6 +136,7 @@ impl DeviceKind {
             DeviceKind::RtlSdr => 30.0,
             DeviceKind::HackRf => 40.0,
             DeviceKind::Pluto | DeviceKind::LibreSdr => 40.0,
+            DeviceKind::Ic7300 => 0.0,
             DeviceKind::Other => 30.0,
         }
     }
@@ -236,9 +258,19 @@ fn reachable(uri: &str) -> bool {
     addrs.take(2).any(|a: SocketAddr| TcpStream::connect_timeout(&a, PROBE_TIMEOUT).is_ok())
 }
 
+/// IC-7300s on the serial ports.
+pub fn rig_devices() -> Vec<DeviceInfo> {
+    crate::rig::discover()
+        .into_iter()
+        .map(|p| DeviceInfo { label: format!("{} · {}", crate::rig::MODEL, p.short()), args: p.args(), kind: DeviceKind::Ic7300 })
+        .collect()
+}
+
 /// Finds every receiver: SoapySDR devices, AD936x devices on USB, and at the given
-/// network addresses plus the Pluto's default address. Takes up to a few seconds.
+/// network addresses plus the Pluto's default address, and IC-7300s. Takes up to a few
+/// seconds.
 pub fn discover(network: &[String]) -> Vec<DeviceInfo> {
+    let rigs = std::thread::spawn(rig_devices);
     let mut found = soapy_devices();
     if iio::library_status().is_ok() {
         for (uri, _) in iio::scan_usb() {
@@ -255,6 +287,7 @@ pub fn discover(network: &[String]) -> Vec<DeviceInfo> {
             }
         }
     }
+    found.extend(rigs.join().unwrap_or_default());
     found
 }
 

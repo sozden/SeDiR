@@ -170,6 +170,57 @@ fn build<T: SizedSample + FromSample<f32>>(
         .map_err(|e| e.to_string())
 }
 
+/// An open recording stream; recording stops when it is dropped.
+pub struct AudioInput {
+    _stream: cpal::Stream,
+    pub sample_rate: u32,
+    pub name: String,
+}
+
+/// Records from the first input device whose name contains `name_part` (e.g. a radio's
+/// USB sound device). Mono blocks (the first channel) go to `sink`; blocks that do not
+/// fit in it are dropped.
+pub fn open_input(name_part: &str, sink: std::sync::mpsc::SyncSender<Vec<f32>>) -> Result<AudioInput, String> {
+    let host = cpal::default_host();
+    let devices = host.input_devices().map_err(|e| e.to_string())?;
+    let name_of = |d: &cpal::Device| d.description().map(|desc| desc.name().to_string()).unwrap_or_else(|_| d.to_string());
+    let device = devices.into_iter().find(|d| name_of(d).contains(name_part)).ok_or_else(|| format!("no sound input named “{name_part}”"))?;
+    let name = name_of(&device);
+    let supported = device.default_input_config().map_err(|e| e.to_string())?;
+    let config = supported.config();
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => build_input::<f32>(&device, config.clone(), sink),
+        SampleFormat::I16 => build_input::<i16>(&device, config.clone(), sink),
+        SampleFormat::U16 => build_input::<u16>(&device, config.clone(), sink),
+        SampleFormat::I32 => build_input::<i32>(&device, config.clone(), sink),
+        other => return Err(format!("unsupported sample format {other:?}")),
+    }?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(AudioInput { _stream: stream, sample_rate: config.sample_rate, name })
+}
+
+fn build_input<T: SizedSample>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    sink: std::sync::mpsc::SyncSender<Vec<f32>>,
+) -> Result<cpal::Stream, String>
+where
+    f32: FromSample<T>,
+{
+    let channels = config.channels.max(1) as usize;
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                let mono: Vec<f32> = data.chunks_exact(channels).map(|frame| f32::from_sample_(frame[0])).collect();
+                let _ = sink.try_send(mono);
+            },
+            |e| eprintln!("audio input: {e}"),
+            None,
+        )
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -132,6 +132,9 @@ fn run(
     events: &Sender<Event>,
     notify: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
+    if device.kind.is_rig() {
+        return run_rig(device, tuning, commands, events, notify);
+    }
     let (mut radio, driver) = Radio::open(device, &tuning)?;
     let _ = events.send(Event::Opened(driver));
     notify();
@@ -231,6 +234,120 @@ fn run(
     }
 }
 
+/// Sample rate of the IQ made from a radio's sound (S/s, about).
+pub const RIG_IQ_RATE: f64 = 12_000.0;
+/// Scope levels to dB: the IC-7300's 160 steps cover about 80 dB.
+const SCOPE_DB_PER_LEVEL: f32 = 0.5;
+const SCOPE_DB_FLOOR: f32 = -100.0;
+
+/// A transceiver as the source: its scope sweeps make the spectrum, its USB sound
+/// (demodulated SSB) becomes IQ around the dial for listening and decoding.
+fn run_rig(
+    device: &DeviceInfo,
+    tuning: Tuning,
+    commands: &Receiver<Command>,
+    events: &Sender<Event>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+) -> Result<(), String> {
+    use crate::rig;
+    let port = rig::RigPort::from_args(&device.args).ok_or("bad radio address")?;
+    let rig = rig::connect(&port)?;
+    let (audio_tx, audio_rx) = mpsc::sync_channel::<Vec<f32>>(256);
+    let input = crate::audio::open_input(rig::AUDIO_NAME, audio_tx)?;
+    let mut convert = crate::dsp::AudioToIq::new(input.sample_rate as f64, RIG_IQ_RATE);
+    // The dial is left where it is: the window takes it over and sets it from then on.
+    let (scope_tx, scope_rx) = mpsc::channel();
+    rig.start_scope(tuning.sample_rate, scope_tx)?;
+    let driver = DriverInfo {
+        frequency_range: Some(rig::RANGE_HZ),
+        rate_range: None,
+        model: format!("{} · {} baud · {}", port.short(), port.baud, input.name),
+        stream_rate: Some(convert.out_rate),
+    };
+    let _ = events.send(Event::Opened(driver));
+    notify();
+
+    let result = (|| {
+        let mut subscribers: HashMap<u32, SyncSender<Block>> = HashMap::new();
+        let mut stats = Stats::default();
+        let mut window_start = Instant::now();
+        let mut window_samples = 0u64;
+        let mut iq = Vec::new();
+        let block_len = (convert.out_rate / 50.0) as usize;
+        loop {
+            loop {
+                match commands.try_recv() {
+                    Ok(Command::Tune(hz)) => rig.set_frequency(hz)?,
+                    Ok(Command::SampleRate(span)) => rig.set_span(span)?,
+                    Ok(Command::Subscribe(id, tx)) => {
+                        subscribers.insert(id, tx);
+                    }
+                    Ok(Command::Unsubscribe(id)) => {
+                        subscribers.remove(&id);
+                    }
+                    Ok(Command::Gain(_) | Command::View(_)) => {}
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return Ok(()),
+                }
+            }
+            let state = rig.state();
+            if state.lost {
+                return Err(format!("{}: the radio's port closed", port.path));
+            }
+            for sweep in scope_rx.try_iter() {
+                let n = sweep.levels.len() as f64;
+                let frame = Frame {
+                    center_hz: (sweep.lo_hz + sweep.hi_hz) / 2.0,
+                    sample_rate: sweep.hi_hz - sweep.lo_hz,
+                    lo_hz: sweep.lo_hz,
+                    hi_hz: sweep.hi_hz,
+                    db: sweep.levels.iter().map(|&v| SCOPE_DB_FLOOR + v as f32 * SCOPE_DB_PER_LEVEL).collect(),
+                    bin_hz: (sweep.hi_hz - sweep.lo_hz) / n,
+                };
+                if events.send(Event::Frame(frame)).is_err() {
+                    return Ok(());
+                }
+                notify();
+            }
+            match audio_rx.recv_timeout(Duration::from_millis(40)) {
+                Ok(audio) => {
+                    convert.lower = state.sideband == Some(rig::Sideband::Lower);
+                    convert.process(&audio, &mut iq);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err("the radio's sound stopped".into()),
+            }
+            while iq.len() >= block_len {
+                let samples: Vec<Complex<f32>> = iq.drain(..block_len).collect();
+                window_samples += samples.len() as u64;
+                let center_hz = state.dial_hz.unwrap_or(tuning.center_hz);
+                let block = Block { samples: Arc::new(samples), center_hz, sample_rate: convert.out_rate };
+                subscribers.retain(|_, tx| match tx.try_send(block.clone()) {
+                    Ok(()) => true,
+                    Err(TrySendError::Full(_)) => {
+                        stats.dropped_listen += 1;
+                        true
+                    }
+                    Err(TrySendError::Disconnected(_)) => false,
+                });
+            }
+            let elapsed = window_start.elapsed();
+            if elapsed >= Duration::from_secs(1) {
+                stats.measured_rate = window_samples as f64 / elapsed.as_secs_f64();
+                window_start = Instant::now();
+                window_samples = 0;
+                if events.send(Event::Stats(stats)).is_err() {
+                    return Ok(());
+                }
+                notify();
+            }
+        }
+    })();
+    rig.stop_scope();
+    drop(input);
+    result
+}
+
 fn spectrum_worker(blocks: Receiver<Block>, view: Arc<Mutex<View>>, events: Sender<Event>, notify: Arc<dyn Fn() + Send + Sync>) {
     let mut spectrum = Spectrum::new(2048);
     // Settings the accumulated blocks were received with; a change starts over.
@@ -303,7 +420,9 @@ mod tests {
         use crate::device::DeviceKind;
         let Ok(args) = std::env::var("SEDIR_SOURCE") else { return };
         let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        let kind = if args.starts_with("ip:") || args.starts_with("usb:") {
+        let kind = if args.starts_with("civ:") {
+            DeviceKind::Ic7300
+        } else if args.starts_with("ip:") || args.starts_with("usb:") {
             DeviceKind::LibreSdr
         } else if args.contains("hackrf") {
             DeviceKind::HackRf
@@ -334,7 +453,9 @@ mod tests {
         for s in crate::detect::find(&f.db, f.lo_hz, f.hi_hz, 10.0) {
             println!("  {:.4} MHz  {:>7.1} kHz  {:5.1} dB", s.center_hz / 1e6, s.bandwidth_hz / 1e3, s.snr_db);
         }
-        assert!(stats.measured_rate > rate * 0.95, "stream {:.0} of {rate}", stats.measured_rate);
+        // A radio streams its sound, not the scope's width.
+        let expected = if kind == DeviceKind::Ic7300 { RIG_IQ_RATE } else { rate };
+        assert!(stats.measured_rate > expected * 0.95, "stream {:.0} of {expected}", stats.measured_rate);
     }
 
     #[test]

@@ -40,6 +40,8 @@ pub struct Settings {
     /// Sample rate chosen for each device (by its arguments): the widest band may be more
     /// than its link carries (a Pluto on 100 Mbit Ethernet), so the working one is kept.
     pub device_rates: Vec<(String, f64)>,
+    /// Whether a transceiver's dial follows the listening frequency of another receiver.
+    pub rig_sync: Option<bool>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -80,6 +82,7 @@ impl Settings {
                 "audio_device" if !value.is_empty() => s.audio_device = Some(value.to_string()),
                 "volume" => s.volume = value.parse().ok(),
                 "find_names" => s.find_names = value.parse().ok(),
+                "rig_sync" => s.rig_sync = value.parse().ok(),
                 "auto_mode" => s.auto_mode = value.parse().ok(),
                 "lo_hz" => s.lo_hz = value.parse().ok(),
                 "correction_hz" => s.correction_hz = value.parse().ok(),
@@ -133,6 +136,9 @@ impl Settings {
         }
         if let Some(f) = self.find_names {
             out += &format!("find_names={f}\n");
+        }
+        if let Some(r) = self.rig_sync {
+            out += &format!("rig_sync={r}\n");
         }
         if let Some(a) = self.auto_mode {
             out += &format!("auto_mode={a}\n");
@@ -196,6 +202,7 @@ mod tests {
             audio_device: Some("wasapi:{0.0.0.00000000}.{abc}".into()),
             volume: Some(70.0),
             find_names: Some(false),
+            rig_sync: Some(true),
             auto_mode: Some(true),
             lo_hz: Some(9_750e6),
             correction_hz: Some(3_012.5),
