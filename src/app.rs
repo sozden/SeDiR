@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use sedir::audio::{self, AudioBuffer, AudioOutput, OutputDevice, Volume};
+use sedir::bandplan;
 use sedir::beacon::{self, BeaconStatus, QO100_BEACON_HZ, SharedBeacon};
 use sedir::classify::{self, Classification, Reason};
 use sedir::demod::Mode;
@@ -484,6 +485,24 @@ impl SedirApp {
         }
     }
 
+    /// Leaves a frequency this receiver cannot get (one kept from another receiver) for one
+    /// it can, and says so. False if there was no need.
+    fn enter_range(&mut self) -> bool {
+        let old = self.vfo_hz;
+        let hz = (self.limits.nearest_start(old - self.lo()) + self.lo()).round();
+        if self.is_rig() || self.frequency_note(old).is_ok() || self.frequency_note(hz).is_err() {
+            return false;
+        }
+        if let Some(mode) = bandplan::hint(hz) {
+            self.set_mode(mode);
+        }
+        self.vfo_hz = hz;
+        self.centre_on(hz);
+        let name = self.device().map_or(DeviceKind::Other.name(), |d| d.kind.name());
+        self.entry_note = Some((fill(self.t().moved_in_range, &[&name, &freq::short(old), &freq::short(hz)]), WARN));
+        true
+    }
+
     fn add_network_device(&mut self, ctx: &egui::Context) {
         let address = self.network_entry.trim().to_string();
         if address.is_empty() {
@@ -519,6 +538,7 @@ impl SedirApp {
                 self.set_mode(Mode::Usb);
             }
         } else {
+            self.enter_range();
             if let Err(note) = self.frequency_note(self.center_hz) {
                 self.entry_note = Some(note);
                 return;
@@ -867,7 +887,10 @@ impl SedirApp {
     fn set_vfo(&mut self, hz: f64) {
         let hz = hz.max(0.0).round();
         if let Err(note) = self.frequency_note(hz) {
-            self.entry_note = Some(note);
+            // From a frequency the receiver cannot get, every small step would be refused.
+            if !self.enter_range() {
+                self.entry_note = Some(note);
+            }
             return;
         }
         self.vfo_hz = hz;
@@ -1415,6 +1438,7 @@ impl SedirApp {
             });
             if index != self.device_index {
                 self.select_device(index);
+                self.enter_range();
             }
             if search {
                 self.discover(ui.ctx());

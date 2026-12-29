@@ -181,6 +181,17 @@ impl Limits {
         }
     }
 
+    /// `hz` if it can be received; otherwise where to start instead: the FM broadcast band,
+    /// where there is always something to hear, or else the nearest end of the range.
+    pub fn nearest_start(&self, hz: f64) -> f64 {
+        const FM: f64 = 98e6;
+        match self.check(hz) {
+            FreqCheck::Ok | FreqCheck::Weak => hz,
+            _ if (self.min_hz..=self.max_hz).contains(&FM) => FM,
+            _ => hz.clamp(self.min_hz, self.max_hz),
+        }
+    }
+
     /// Takes the frequency range the driver reports and drops rates it cannot set.
     pub fn refine(&mut self, frequency: Option<(f64, f64)>, rate: Option<(f64, f64)>) {
         if let Some((lo, hi)) = frequency.filter(|(lo, hi)| hi > lo && *hi > 0.0) {
@@ -294,6 +305,16 @@ pub fn discover(network: &[String]) -> Vec<DeviceInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreachable_frequencies_have_a_way_out() {
+        let libre = DeviceKind::LibreSdr.limits();
+        assert_eq!(libre.nearest_start(145e6), 145e6);
+        // 14 MHz kept from a short-wave radio.
+        assert_eq!(libre.nearest_start(14.022e6), 98e6);
+        let microwave = Limits { min_hz: 1e9, ..libre };
+        assert_eq!(microwave.nearest_start(14.022e6), 1e9);
+    }
 
     #[test]
     fn checks_frequency_against_limits() {
