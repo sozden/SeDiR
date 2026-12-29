@@ -26,7 +26,10 @@ use sedir::stations::Stations;
 use crate::i18n::{Lang, Strings, fill};
 use crate::settings::Settings;
 use crate::ui::palette::*;
-use crate::ui::{apply_theme, brand, card, colormap, dot, freq_tuner, metric, wheel_steps};
+use crate::ui::{
+    Icon, apply_theme, badge, brand, chip, colormap, divider, dot, freq_tuner, icon_button, level_bar, medium, metric, row, section, semi, slider, toggle,
+    wheel_steps,
+};
 
 const WATERFALL_WIDTH: usize = 2048;
 const WATERFALL_ROWS: usize = 400;
@@ -207,6 +210,8 @@ pub struct SedirApp {
 impl SedirApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         apply_theme(&cc.egui_ctx);
+        // A dark title bar, whatever the system's own setting.
+        cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
         let settings = Settings::load();
         if let Some(z) = settings.zoom {
             cc.egui_ctx.set_zoom_factor(z.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1));
@@ -975,40 +980,42 @@ impl SedirApp {
 
     fn header(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
+        // A narrow window keeps the frequency and Start; the rest goes first.
+        let width = ui.available_width();
         ui.horizontal(|ui| {
-            ui.add(egui::Image::new(&self.logo_tex).fit_to_exact_size(vec2(52.0, 52.0)));
+            ui.add(egui::Image::new(&self.logo_tex).fit_to_exact_size(vec2(44.0, 44.0)));
             ui.vertical(|ui| {
-                brand(ui, 30.0);
-                ui.label(RichText::new(t.app_subtitle).size(12.0).color(MUTED));
-            });
-            ui.add_space(28.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new(t.listening_caps).size(10.0).color(MUTED));
-                let mut hz = self.vfo_hz;
-                if freq_tuner(ui, &mut hz, 26.0) {
-                    self.set_vfo(hz);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                brand(ui, 25.0);
+                if width > 1000.0 {
+                    ui.label(RichText::new(t.app_subtitle).size(12.0).color(MUTED));
                 }
             });
-            ui.add_space(12.0);
-            ui.label(RichText::new(self.mode.name()).size(18.0).strong().monospace().color(AMBER));
-            if self.opened {
-                ui.add_space(8.0);
-                let level = self.listener.level_db();
-                metric(ui, t.level_caps, &format!("{level:.0} dBFS"), TEXT);
+            ui.add_space(10.0);
+            divider(ui, 40.0);
+            ui.add_space(10.0);
+            let mut hz = self.vfo_hz;
+            if freq_tuner(ui, &mut hz, if width > 1000.0 { 34.0 } else { 26.0 }) {
+                self.set_vfo(hz);
             }
-            if let Some(s) = self.signal_at(self.vfo_hz, 0.0) {
-                metric(ui, t.width_caps, &freq::width(s.bandwidth_hz), TEXT);
-                metric(ui, t.snr_caps, &format!("{:.0} dB", s.snr_db), snr_color(s.snr_db));
+            ui.add_space(6.0);
+            ui.label(RichText::new(self.mode.name()).font(semi(20.0)).color(AMBER));
+            if width > 1150.0 {
+                ui.add_space(10.0);
+                divider(ui, 40.0);
+                ui.add_space(10.0);
+                let level = if self.opened { format!("{:.0} dBFS", self.listener.level_db()) } else { "–".into() };
+                metric(ui, t.level_label, &level, TEXT);
+                let signal = self.signal_at(self.vfo_hz, 0.0).filter(|_| self.opened);
+                metric(ui, t.snr_label, &signal.map_or("–".into(), |s| format!("{:.0} dB", s.snr_db)), signal.map_or(MUTED, |s| snr_color(s.snr_db)));
+                metric(ui, t.width_label, &signal.map_or("–".into(), |s| freq::width(s.bandwidth_hz)), TEXT);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let running = self.handle.is_some();
-                let button = if running {
-                    egui::Button::new(RichText::new(t.stop).strong().color(Color32::WHITE)).fill(BAD.gamma_multiply(0.75))
-                } else {
-                    egui::Button::new(RichText::new(t.start).strong().color(DEEP)).fill(ACCENT)
-                };
-                if ui.add_enabled(running || self.device().is_some(), button.min_size(vec2(140.0, 36.0)).corner_radius(8)).clicked() {
+                let (icon, text, plate) = if running { (Icon::Stop, t.stop, None) } else { (Icon::Play, t.start, Some(ACCENT)) };
+                let button = ui.add_enabled_ui(running || self.device().is_some(), |ui| icon_button(ui, icon, text, plate, vec2(116.0, 36.0)));
+                if button.inner.clicked() {
                     if running {
                         self.stop();
                     } else {
@@ -1018,7 +1025,7 @@ impl SedirApp {
                 ui.add_space(8.0);
                 let before = self.lang;
                 egui::ComboBox::from_id_salt("language")
-                    .width(96.0)
+                    .width(88.0)
                     .selected_text(self.lang.native_name())
                     .show_ui(ui, |ui| {
                         for l in Lang::ALL {
@@ -1031,11 +1038,15 @@ impl SedirApp {
                     self.settings.lang = Some(self.lang);
                     self.settings.save();
                 }
+                if width <= 1000.0 {
+                    return;
+                }
                 // Text size (also Ctrl + / Ctrl − / Ctrl 0); right to left, so A+ first.
-                ui.add_space(8.0);
+                ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.x = 3.0;
                 let zoom = ui.ctx().zoom_factor();
-                for (label, step) in [("A+", ZOOM_STEP), ("A−", -ZOOM_STEP)] {
-                    let button = egui::Button::new(RichText::new(label).strong()).min_size(vec2(32.0, 26.0));
+                for (label, size, step) in [("A+", 15.0, ZOOM_STEP), ("A−", 12.0, -ZOOM_STEP)] {
+                    let button = egui::Button::new(RichText::new(label).size(size)).min_size(vec2(32.0, 26.0));
                     if ui.add(button).on_hover_text(fill(t.zoom_tooltip, &[&format!("{:.0}", zoom * 100.0)])).clicked() {
                         ui.ctx().set_zoom_factor((zoom + step).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1));
                     }
@@ -1046,7 +1057,7 @@ impl SedirApp {
 
     // ---- Left panel ----
 
-    /// Cards `cards` (indices into receiver, frequency, listen, audio, digital, view).
+    /// Sections `cards` (indices into receiver, frequency, listen, audio, digital, view).
     /// Returns the height the cards took.
     fn sidebar(&mut self, ui: &mut egui::Ui, cards: &[usize]) -> f32 {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1054,12 +1065,12 @@ impl SedirApp {
             let top = ui.cursor().top();
             for &i in cards {
                 match i {
-                    0 => card(ui, t.card_receiver, |ui| self.receiver_card(ui)),
-                    1 => card(ui, t.card_frequency, |ui| self.frequency_card(ui)),
-                    2 => card(ui, t.card_listen, |ui| self.listen_card(ui)),
-                    3 => card(ui, t.card_audio, |ui| self.audio_card(ui)),
-                    4 => card(ui, t.card_digital, |ui| self.digital_card(ui)),
-                    _ => card(ui, t.card_view, |ui| self.view_card(ui)),
+                    0 => section(ui, t.card_receiver, |ui| self.receiver_card(ui)),
+                    1 => section(ui, t.card_frequency, |ui| self.frequency_card(ui)),
+                    2 => section(ui, t.card_listen, |ui| self.listen_card(ui)),
+                    3 => section(ui, t.card_audio, |ui| self.audio_card(ui)),
+                    4 => section(ui, t.card_digital, |ui| self.digital_card(ui)),
+                    _ => section(ui, t.card_view, |ui| self.view_card(ui)),
                 }
             }
             ui.cursor().top() - top
@@ -1071,26 +1082,29 @@ impl SedirApp {
         let t = self.t();
         let mut mode = self.mode;
         let rig = self.is_rig();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for m in Mode::ALL {
+        const COLUMNS: usize = 4;
+        const GAP: f32 = 4.0;
+        let cell = (ui.available_width() - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32;
+        egui::Grid::new("modes").spacing(vec2(GAP, GAP)).min_col_width(cell).show(ui, |ui| {
+            for (i, m) in Mode::ALL.into_iter().enumerate() {
                 let selected = mode == m;
-                let text = RichText::new(m.name()).monospace().strong().color(if selected { DEEP } else { TEXT });
-                let button = egui::Button::new(text).min_size(vec2(44.0, 26.0)).corner_radius(6);
+                let text = RichText::new(m.name()).font(semi(13.0)).color(if selected { DEEP } else { TEXT });
+                let button = egui::Button::new(text).min_size(vec2(cell, 28.0));
                 let button = if selected { button.fill(ACCENT) } else { button };
                 let usable = !rig || rig::supports(m);
                 if ui.add_enabled(usable, button).on_disabled_hover_text(t.rig_mode_unsupported).clicked() {
                     mode = m;
                 }
+                if i % COLUMNS == COLUMNS - 1 {
+                    ui.end_row();
+                }
             }
         });
         self.set_mode(mode);
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut self.auto_mode, t.auto_mode).on_hover_text(t.auto_mode_tooltip).changed() {
-                self.settings.auto_mode = Some(self.auto_mode);
-                self.settings.save();
-            }
-        });
+        if toggle(ui, &mut self.auto_mode, t.auto_mode).on_hover_text(t.auto_mode_tooltip).changed() {
+            self.settings.auto_mode = Some(self.auto_mode);
+            self.settings.save();
+        }
         if self.classifying.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -1106,22 +1120,22 @@ impl SedirApp {
             };
             ui.label(RichText::new(text).size(12.0).color(if result.is_some() { ACCENT } else { WARN }));
         }
-        ui.add_space(4.0);
         let (lo, hi) = self.mode.bandwidth_range();
         let mut khz = self.bandwidth_hz / 1e3;
-        ui.horizontal(|ui| {
-            ui.label(t.filter);
+        row(ui, t.filter, None, |ui| {
             let step = if hi <= 4e3 { 0.05 } else { 0.5 };
-            if ui.add(egui::Slider::new(&mut khz, lo / 1e3..=hi / 1e3).step_by(step).suffix(" kHz")).changed() {
+            if slider(ui, egui::Slider::new(&mut khz, lo / 1e3..=hi / 1e3).step_by(step).suffix(" kHz")).changed() {
                 self.bandwidth_hz = khz * 1e3;
             }
         });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.squelch_on, t.squelch).on_hover_text(t.squelch_tooltip);
-            ui.add_enabled(self.squelch_on, egui::Slider::new(&mut self.squelch_db, -120.0..=0.0).step_by(1.0).suffix(" dB"));
-        });
+        toggle(ui, &mut self.squelch_on, t.squelch).on_hover_text(t.squelch_tooltip);
+        if self.squelch_on {
+            row(ui, t.squelch_level, None, |ui| {
+                slider(ui, egui::Slider::new(&mut self.squelch_db, -120.0..=0.0).step_by(1.0).fixed_decimals(0).suffix(" dB"));
+            });
+        }
         if self.handle.is_some() {
-            level_bar(ui, self.listener.level_db(), self.squelch_on.then_some(self.squelch_db));
+            row(ui, t.level_label, None, |ui| level_bar(ui, self.listener.level_db(), self.squelch_on.then_some(self.squelch_db)));
         }
     }
 
@@ -1143,30 +1157,34 @@ impl SedirApp {
             }
             let name = self.ft[k].name();
             let slot = format!("{}", self.ft[k].worker.protocol.slot_s);
-            if ui.checkbox(&mut self.ft[k].on, fill(t.ft8_decode, &[&name])).on_hover_text(fill(t.ft8_tooltip, &[&slot])).changed() {
+            if toggle(ui, &mut self.ft[k].on, &fill(t.ft8_decode, &[&name])).on_hover_text(fill(t.ft8_tooltip, &[&slot])).changed() {
                 self.save_ft(k);
             }
-            ui.horizontal(|ui| {
-                ui.label(t.ft8_dial);
-                let list = dials(self.ft[k].worker.protocol);
-                let old = self.ft[k].dial_hz;
-                let current = list.iter().find(|d| d.0 == old).map_or_else(|| mhz_text(old), |d| d.1.to_string());
-                let mut dial = old;
-                egui::ComboBox::from_id_salt(("ft_dial", k)).selected_text(current).show_ui(ui, |ui| {
+            let list = dials(self.ft[k].worker.protocol);
+            let old = self.ft[k].dial_hz;
+            let mut dial = old;
+            row(ui, t.ft8_dial, None, |ui| {
+                let current = list.iter().find(|d| d.0 == old).map_or_else(|| "…".to_string(), |d| d.1.to_string());
+                const MHZ_WIDTH: f32 = 96.0;
+                let width = ui.available_width() - MHZ_WIDTH - ui.spacing().item_spacing.x;
+                egui::ComboBox::from_id_salt(("ft_dial", k)).width(width).selected_text(current).show_ui(ui, |ui| {
                     for &(hz, name) in list {
                         ui.selectable_value(&mut dial, hz, format!("{name} · {}", freq::short(hz)));
                     }
                 });
                 let mut mhz = dial / 1e6;
-                if ui.add(egui::DragValue::new(&mut mhz).speed(0.001).max_decimals(4).suffix(" MHz")).changed() {
+                let edit = egui::DragValue::new(&mut mhz).speed(0.001).max_decimals(4).suffix(" MHz");
+                if ui.add_sized(vec2(ui.available_width(), 26.0), edit).changed() {
                     dial = (mhz * 1e6).round();
                 }
-                if dial != old {
-                    self.ft[k].dial_hz = dial;
-                    self.ft[k].worker.clear();
-                    self.save_ft(k);
-                }
-                if ui.button(t.ft8_listen).clicked() {
+            });
+            if dial != old {
+                self.ft[k].dial_hz = dial;
+                self.ft[k].worker.clear();
+                self.save_ft(k);
+            }
+            row(ui, "", None, |ui| {
+                if ui.add_sized(vec2(ui.available_width(), 26.0), egui::Button::new(t.ft8_listen)).clicked() {
                     self.set_mode(Mode::Usb);
                     self.bandwidth_hz = 2.8e3;
                     self.set_vfo(dial);
@@ -1195,9 +1213,8 @@ impl SedirApp {
         let status = d.worker.status();
         // Wraps in the narrow column beside the spectrum.
         ui.horizontal_wrapped(|ui| {
-            let badge = egui::Button::new(RichText::new(p.name).size(11.0).strong().color(DEEP)).fill(ft_color(k)).corner_radius(4).sense(Sense::hover());
-            ui.add(badge).on_hover_text(fill(t.ft8_tooltip, &[&format!("{}", p.slot_s)]));
-            ui.label(RichText::new(mhz_text(d.dial_hz)).size(12.0).monospace().color(MUTED));
+            badge(ui, p.name, ft_color(k)).on_hover_text(fill(t.ft8_tooltip, &[&format!("{}", p.slot_s)]));
+            ui.label(RichText::new(mhz_text(d.dial_hz)).font(medium(13.0)).color(TEXT));
             let text = match status.last_slot {
                 Some(slot) => {
                     let mut s = fill(t.ft8_last, &[&utc_hms(slot), &status.last_count]);
@@ -1210,34 +1227,36 @@ impl SedirApp {
             };
             ui.label(RichText::new(text).size(12.0).color(MUTED));
             if status.delay_s != 0.0 {
-                ui.label(RichText::new(fill(t.ft8_delay, &[&format!("{:+.2}", status.delay_s)])).size(12.0).monospace().color(MUTED))
+                ui.label(RichText::new(fill(t.ft8_delay, &[&format!("{:+.2}", status.delay_s)])).size(12.0).color(MUTED))
                     .on_hover_text(t.ft8_delay_tooltip);
             }
             // Seconds left in the current slot.
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
             let left = p.slot_s - now % p.slot_s;
-            ui.label(RichText::new(format!("{left:>4.1} s")).size(12.0).monospace().color(MUTED));
+            ui.label(RichText::new(format!("{left:>4.1}\u{a0}s")).size(12.0).color(MUTED));
         });
     }
 
     /// Filters, the panel's place and Clear.
     fn ft_toolbar(&mut self, ui: &mut egui::Ui, right: bool) {
         let t = self.t();
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             let mut cq = self.settings.ft_cq_only.unwrap_or(false);
             let mut last = self.settings.ft_last_slot.unwrap_or(false);
-            let mut changed = ui.checkbox(&mut cq, t.ft_cq_only).on_hover_text(t.ft_cq_only_tooltip).changed();
-            changed |= ui.checkbox(&mut last, t.ft_last_slot).on_hover_text(t.ft_last_slot_tooltip).changed();
-            let place = if right { t.ft_to_bottom } else { t.ft_to_right };
-            if ui.small_button(place).clicked() {
-                self.settings.ft_right = Some(!right);
-                changed = true;
-            }
-            if ui.small_button(t.ft8_clear).clicked() {
-                for d in &self.ft {
-                    d.worker.clear();
+            let mut changed = chip(ui, &mut cq, t.ft_cq_only, t.ft_cq_only_tooltip);
+            changed |= chip(ui, &mut last, t.ft_last_slot, t.ft_last_slot_tooltip);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (icon, tip) = if right { (Icon::DockBottom, t.ft_to_bottom) } else { (Icon::DockRight, t.ft_to_right) };
+                if icon_button(ui, icon, "", None, vec2(30.0, 24.0)).on_hover_text(tip).clicked() {
+                    self.settings.ft_right = Some(!right);
+                    changed = true;
                 }
-            }
+                if ui.add(egui::Button::new(RichText::new(t.ft8_clear).size(12.5)).min_size(vec2(0.0, 24.0))).clicked() {
+                    for d in &self.ft {
+                        d.worker.clear();
+                    }
+                }
+            });
             if changed {
                 self.settings.ft_cq_only = Some(cq);
                 self.settings.ft_last_slot = Some(last);
@@ -1271,7 +1290,7 @@ impl SedirApp {
         egui::ScrollArea::vertical().max_height(ui.available_height()).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
             egui::Grid::new("ft8_messages").num_columns(heads.len()).spacing(vec2(14.0, 0.0)).min_row_height(16.0).striped(true).show(ui, |ui| {
                 for h in heads {
-                    ui.label(RichText::new(h).size(11.0).strong().color(MUTED));
+                    ui.label(RichText::new(h).size(12.0).color(MUTED));
                 }
                 ui.end_row();
                 let mut slot = None;
@@ -1279,7 +1298,7 @@ impl SedirApp {
                     let k = usize::from(m.mode == FT4.name);
                     if slot != Some((m.slot, m.mode)) {
                         slot = Some((m.slot, m.mode));
-                        slot_line(ui, heads.len(), ft_color(k),&format!("{} {}", m.mode, utc_hms(m.slot)));
+                        slot_line(ui, heads.len(), ft_color(k), &format!("{} {}", m.mode, utc_hms(m.slot)));
                     }
                     let fresh = Some(m.slot) == latest[k];
                     let color = if m.text.starts_with("CQ ") { GOOD } else if fresh { TEXT } else { MUTED };
@@ -1303,15 +1322,14 @@ impl SedirApp {
             .and_then(|id| self.audio_devices.iter().find(|d| &d.id == id))
             .map_or(t.system_default.to_string(), |d| d.name.clone());
         let mut choice = self.audio_device.clone();
-        ui.label(t.output);
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("audio_device").width(ui.available_width() - 36.0).selected_text(current).show_ui(ui, |ui| {
+        row(ui, t.output, None, |ui| {
+            egui::ComboBox::from_id_salt("audio_device").width(ui.available_width() - 38.0).selected_text(current).show_ui(ui, |ui| {
                 ui.selectable_value(&mut choice, None, t.system_default);
                 for d in &self.audio_devices {
                     ui.selectable_value(&mut choice, Some(d.id.clone()), &d.name);
                 }
             });
-            if ui.button("⟳").on_hover_text(t.refresh_audio).clicked() {
+            if icon_button(ui, Icon::Refresh, "", None, vec2(30.0, 26.0)).on_hover_text(t.refresh_audio).clicked() {
                 self.audio_devices = audio::output_devices();
             }
         });
@@ -1323,9 +1341,8 @@ impl SedirApp {
                 self.open_audio();
             }
         }
-        ui.horizontal(|ui| {
-            ui.label(t.volume);
-            let slider = ui.add(egui::Slider::new(&mut self.volume_pct, 0.0..=100.0).step_by(1.0).suffix(" %"));
+        row(ui, t.volume, None, |ui| {
+            let slider = slider(ui, egui::Slider::new(&mut self.volume_pct, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix(" %"));
             if slider.changed() {
                 self.apply_volume();
             }
@@ -1334,11 +1351,11 @@ impl SedirApp {
                 self.settings.save();
             }
         });
-        if ui.checkbox(&mut self.muted, t.mute).changed() {
+        if toggle(ui, &mut self.muted, t.mute).changed() {
             self.apply_volume();
         }
         if let Some(out) = &self.audio {
-            ui.label(RichText::new(format!("{} · {} kHz", out.name, out.sample_rate as f64 / 1e3)).size(11.0).color(MUTED));
+            ui.label(RichText::new(format!("{} · {} kHz", out.name, out.sample_rate as f64 / 1e3)).size(12.0).color(MUTED));
         }
         if let Some(e) = &self.audio_error {
             ui.label(RichText::new(fill(t.audio_error, &[e])).size(12.0).color(BAD));
@@ -1358,47 +1375,49 @@ impl SedirApp {
             ui.label(RichText::new(t.no_device_help).size(12.0).color(MUTED));
         } else {
             let mut index = self.device_index;
-            ui.add_enabled_ui(!running, |ui| {
+            let mut search = false;
+            ui.add_enabled_ui(!running, |ui| ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("device")
-                    .width(ui.available_width())
+                    .width(ui.available_width() - 38.0)
                     .selected_text(self.devices[index].label.clone())
                     .show_ui(ui, |ui| {
                         for (i, d) in self.devices.iter().enumerate() {
                             ui.selectable_value(&mut index, i, &d.label);
                         }
                     });
-            });
+                if icon_button(ui, Icon::Refresh, "", None, vec2(30.0, 26.0)).on_hover_text(t.search_again).clicked() {
+                    search = true;
+                }
+            }));
             if index != self.device_index {
                 self.select_device(index);
+            }
+            if search {
+                self.discover(ui.ctx());
             }
             let range = format!("{}: {} – {}", t.range, freq::short(self.limits.min_hz), freq::short(self.limits.max_hz));
             ui.label(RichText::new(range).size(12.0).color(MUTED));
             if !self.driver_model.is_empty() {
-                ui.label(RichText::new(&self.driver_model).size(11.0).color(MUTED));
+                ui.label(RichText::new(&self.driver_model).size(12.0).color(MUTED));
             }
         }
-        ui.add_enabled_ui(!running && self.discovery.is_none(), |ui| {
-            if ui.button(t.search_again).clicked() {
-                self.discover(ui.ctx());
-            }
-        });
+        if self.devices.is_empty() && self.discovery.is_none() && icon_button(ui, Icon::Refresh, t.search_again, None, vec2(0.0, 28.0)).clicked() {
+            self.discover(ui.ctx());
+        }
 
         if self.device().is_some() {
             let rig = self.is_rig();
-            ui.add_space(6.0);
-            if rig {
-                ui.label(t.rig_span).on_hover_text(t.rig_span_tooltip);
-            } else {
-                ui.label(t.bandwidth).on_hover_text(t.bandwidth_tooltip);
-            }
+            let (label, tip) = if rig { (t.rig_span, t.rig_span_tooltip) } else { (t.bandwidth, t.bandwidth_tooltip) };
             let mut rate = self.sample_rate;
             // A scope width reads ±half, as on the radio.
             let text = |r: f64| if rig { format!("± {}", freq::short(r / 2.0)) } else { freq::rate(r) };
-            egui::ComboBox::from_id_salt("rate").width(ui.available_width()).selected_text(text(rate)).show_ui(ui, |ui| {
-                for &r in &self.limits.rates {
-                    let label = if r == self.limits.max_rate { format!("{}  ★", text(r)) } else { text(r) };
-                    ui.selectable_value(&mut rate, r, label);
-                }
+            row(ui, label, Some(tip), |ui| {
+                egui::ComboBox::from_id_salt("rate").width(ui.available_width()).selected_text(text(rate)).show_ui(ui, |ui| {
+                    for &r in &self.limits.rates {
+                        let label = if r == self.limits.max_rate { format!("{}  ★", text(r)) } else { text(r) };
+                        ui.selectable_value(&mut rate, r, label);
+                    }
+                });
             });
             if rate != self.sample_rate {
                 self.set_sample_rate(rate);
@@ -1412,25 +1431,22 @@ impl SedirApp {
             if rig {
                 self.rig_status(ui);
             } else {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(t.gain);
-                    if self.limits.auto_gain && ui.checkbox(&mut self.auto_gain, t.auto_gain).changed() {
+                if self.limits.auto_gain && toggle(ui, &mut self.auto_gain, t.auto_gain).changed() {
+                    self.send(Command::Gain(self.gain()));
+                }
+                row(ui, t.gain, None, |ui| {
+                    let (lo, hi) = self.limits.gain;
+                    let gain = egui::Slider::new(&mut self.gain_db, lo..=hi).step_by(1.0).fixed_decimals(0).suffix(" dB");
+                    if ui.add_enabled_ui(!self.auto_gain, |ui| slider(ui, gain)).inner.changed() {
                         self.send(Command::Gain(self.gain()));
                     }
                 });
-                let (lo, hi) = self.limits.gain;
-                let slider = egui::Slider::new(&mut self.gain_db, lo..=hi).step_by(1.0).suffix(" dB");
-                if ui.add_enabled(!self.auto_gain, slider).changed() {
-                    self.send(Command::Gain(self.gain()));
-                }
             }
         }
 
         // A transceiver beside the SDR: its dial can follow.
         if let Some(name) = self.linkable_rig().map(|d| d.kind.name()) {
-            ui.add_space(6.0);
-            if ui.checkbox(&mut self.rig_sync, fill(t.rig_sync, &[&name])).on_hover_text(t.rig_sync_tooltip).changed() {
+            if toggle(ui, &mut self.rig_sync, &fill(t.rig_sync, &[&name])).on_hover_text(t.rig_sync_tooltip).changed() {
                 self.settings.rig_sync = Some(self.rig_sync);
                 self.settings.save();
             }
@@ -1439,13 +1455,12 @@ impl SedirApp {
             }
         }
 
-        ui.add_space(8.0);
-        ui.label(RichText::new(t.network_device).size(12.0).color(MUTED));
+        ui.label(RichText::new(t.network_device).color(MUTED));
         ui.horizontal(|ui| {
-            let edit = egui::TextEdit::singleline(&mut self.network_entry).hint_text(t.network_hint).desired_width(ui.available_width() - 60.0);
+            let edit = field(&mut self.network_entry).hint_text(t.network_hint).desired_width(ui.available_width() - ENTRY_BUTTON - 8.0);
             let response = ui.add_enabled(!running, edit);
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.add_enabled(!running, egui::Button::new(t.add)).clicked() || enter {
+            if ui.add_enabled(!running, egui::Button::new(t.add).min_size(vec2(ENTRY_BUTTON, 26.0))).clicked() || enter {
                 self.add_network_device(ui.ctx());
             }
         });
@@ -1467,7 +1482,7 @@ impl SedirApp {
                 Some(Sideband::Upper) => " USB",
                 None => "",
             };
-            ui.label(RichText::new(fill(t.rig_dial, &[&model, &format!("{}{side}", mhz_text(dial))])).size(12.0).monospace().color(MUTED));
+            ui.label(RichText::new(fill(t.rig_dial, &[&model, &format!("{}{side}", mhz_text(dial))])).size(12.0).color(MUTED));
         }
         // Outside the radio's range (linked to an SDR elsewhere): it stays where it is.
         let lo = if self.is_rig() { self.lo() } else { 0.0 };
@@ -1485,45 +1500,43 @@ impl SedirApp {
     fn frequency_card(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
         ui.horizontal(|ui| {
-            let edit = egui::TextEdit::singleline(&mut self.entry)
-                .hint_text(t.freq_hint)
-                .font(FontId::monospace(15.0))
-                .desired_width(ui.available_width() - 56.0);
+            let edit = field(&mut self.entry).hint_text(t.freq_hint).desired_width(ui.available_width() - ENTRY_BUTTON - 8.0);
             let response = ui.add(edit).on_hover_text(t.freq_entry_tooltip);
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button(RichText::new(t.tune).strong()).clicked() || enter {
+            if ui.add(egui::Button::new(t.tune).min_size(vec2(ENTRY_BUTTON, 26.0))).clicked() || enter {
                 self.submit_entry();
             }
         });
         if let Some((note, color)) = &self.entry_note {
             ui.label(RichText::new(note).size(12.0).color(*color));
         }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(t.converter).on_hover_text(t.converter_tooltip);
+        let mut lo = self.lo_hz;
+        row(ui, t.converter, Some(t.converter_tooltip), |ui| {
             let presets = [(0.0, t.converter_none), (9_750e6, t.converter_qo100), (-125e6, t.converter_upconverter)];
-            let current = presets.iter().find(|p| p.0 == self.lo_hz).map_or_else(|| freq::short(self.lo_hz.abs()), |p| p.1.to_string());
-            let mut lo = self.lo_hz;
-            egui::ComboBox::from_id_salt("converter").selected_text(current).show_ui(ui, |ui| {
+            let current = presets.iter().find(|p| p.0 == lo).map_or_else(|| freq::short(lo.abs()), |p| p.1.to_string());
+            egui::ComboBox::from_id_salt("converter").width(ui.available_width()).truncate().selected_text(current).show_ui(ui, |ui| {
                 for (value, name) in presets {
                     ui.selectable_value(&mut lo, value, name);
                 }
             });
+        });
+        row(ui, t.converter_lo, Some(t.converter_tooltip), |ui| {
             let mut mhz = lo / 1e6;
-            if ui.add(egui::DragValue::new(&mut mhz).speed(1.0).suffix(" MHz").max_decimals(3)).changed() {
+            let edit = egui::DragValue::new(&mut mhz).speed(1.0).suffix(" MHz").max_decimals(3);
+            if ui.add_sized(vec2(ui.available_width(), 26.0), edit).changed() {
                 lo = mhz * 1e6;
             }
-            if lo != self.lo_hz {
-                self.set_converter(lo);
-            }
         });
+        if lo != self.lo_hz {
+            self.set_converter(lo);
+        }
         if self.lo_hz != 0.0 {
-            ui.horizontal(|ui| {
-                ui.label(t.correction).on_hover_text(t.correction_tooltip);
+            row(ui, t.correction, Some(t.correction_tooltip), |ui| {
                 let mut khz = self.correction_hz / 1e3;
                 let locked = self.beacon_lock && self.lo_hz == QO100_LO_HZ;
                 let edit = egui::DragValue::new(&mut khz).speed(0.01).suffix(" kHz").max_decimals(3);
-                if ui.add_enabled(!locked, edit).changed() {
+                let size = vec2(ui.available_width(), 26.0);
+                if ui.add_enabled_ui(!locked, |ui| ui.add_sized(size, edit)).inner.changed() {
                     self.apply_correction(khz * 1e3);
                     self.settings.correction_hz = Some(self.correction_hz);
                     self.settings.save();
@@ -1531,7 +1544,7 @@ impl SedirApp {
             });
         }
         if self.lo_hz == QO100_LO_HZ {
-            if ui.checkbox(&mut self.beacon_lock, t.beacon_lock).on_hover_text(t.beacon_tooltip).changed() {
+            if toggle(ui, &mut self.beacon_lock, t.beacon_lock).on_hover_text(t.beacon_tooltip).changed() {
                 self.settings.beacon_lock = Some(self.beacon_lock);
                 self.settings.save();
             }
@@ -1545,15 +1558,14 @@ impl SedirApp {
                 ui.label(RichText::new(text).size(12.0).color(color));
             }
         }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(t.step);
-            egui::ComboBox::from_id_salt("step").selected_text(freq::short(self.step_hz)).show_ui(ui, |ui| {
+        row(ui, t.step, None, |ui| {
+            let width = ui.available_width() - ENTRY_BUTTON - 8.0;
+            egui::ComboBox::from_id_salt("step").width(width).selected_text(freq::short(self.step_hz)).show_ui(ui, |ui| {
                 for s in STEPS {
                     ui.selectable_value(&mut self.step_hz, s, freq::short(s));
                 }
             });
-            if ui.button(t.center).clicked() {
+            if ui.add(egui::Button::new(t.center).min_size(vec2(ENTRY_BUTTON, 26.0))).clicked() {
                 self.centre_on(self.vfo_hz);
             }
         });
@@ -1562,39 +1574,41 @@ impl SedirApp {
     fn view_card(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
         // A radio's scope width is chosen in the receiver card.
-        if !self.is_rig() { ui.horizontal(|ui| {
-            ui.label(t.span);
+        if !self.is_rig() {
             let full = self.view.span_hz >= self.sample_rate * 0.999;
             let label = if full { format!("{} ({})", t.full_span, freq::short(self.sample_rate)) } else { freq::short(self.view.span_hz) };
             let mut span = self.view.span_hz;
-            egui::ComboBox::from_id_salt("span").selected_text(label).show_ui(ui, |ui| {
-                let mut s = self.sample_rate;
-                let mut first = true;
-                while s >= MIN_SPAN {
-                    let text = if first { format!("{} ({})", t.full_span, freq::short(s)) } else { freq::short(s) };
-                    ui.selectable_value(&mut span, s, text);
-                    s /= 2.0;
-                    first = false;
-                }
+            row(ui, t.span, None, |ui| {
+                egui::ComboBox::from_id_salt("span").width(ui.available_width()).selected_text(label).show_ui(ui, |ui| {
+                    let mut s = self.sample_rate;
+                    let mut first = true;
+                    while s >= MIN_SPAN {
+                        let text = if first { format!("{} ({})", t.full_span, freq::short(s)) } else { freq::short(s) };
+                        ui.selectable_value(&mut span, s, text);
+                        s /= 2.0;
+                        first = false;
+                    }
+                });
             });
             if span != self.view.span_hz {
                 self.zoom_to(span, self.vfo_hz);
             }
-        }); }
-        ui.horizontal(|ui| {
-            ui.label(t.threshold).on_hover_text(t.threshold_tooltip);
-            if ui.add(egui::Slider::new(&mut self.threshold_db, 3.0..=25.0).step_by(1.0).suffix(" dB")).changed() {
+        }
+        row(ui, t.threshold, Some(t.threshold_tooltip), |ui| {
+            if slider(ui, egui::Slider::new(&mut self.threshold_db, 3.0..=25.0).step_by(1.0).fixed_decimals(0).suffix(" dB")).changed() {
                 self.settings.threshold_db = Some(self.threshold_db);
                 self.settings.save();
             }
         });
-        if ui.checkbox(&mut self.find_names, t.find_names).on_hover_text(t.find_names_tooltip).changed() {
+        if toggle(ui, &mut self.find_names, t.find_names).on_hover_text(t.find_names_tooltip).changed() {
             self.stations.set_enabled(self.find_names);
             self.settings.find_names = Some(self.find_names);
             self.settings.save();
         }
         if let Some(f) = self.frame {
-            ui.label(RichText::new(format!("{}: {}", t.resolution, freq::short(f.bin_hz.max(1.0)))).size(12.0).color(MUTED));
+            row(ui, t.resolution, None, |ui| {
+                ui.label(freq::short(f.bin_hz.round().max(1.0)));
+            });
         }
     }
 
@@ -1612,9 +1626,9 @@ impl SedirApp {
     fn central(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
         ui.allocate_rect(area, Sense::hover());
-        let strip = Rect::from_min_size(area.min, vec2(area.width(), 32.0));
-        let spec = Rect::from_min_max(pos2(area.left(), strip.bottom() + 6.0), area.max);
-        self.signal_strip(ui, strip);
+        let strip = Rect::from_min_size(area.min, vec2(area.width(), 38.0));
+        let spec = Rect::from_min_max(pos2(area.left(), strip.bottom()), area.max);
+        self.signal_strip(ui, strip.shrink2(vec2(12.0, 0.0)));
         self.spectrum(ui, spec);
     }
 
@@ -1624,23 +1638,28 @@ impl SedirApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(t.signals_caps).size(10.0).strong().color(MUTED));
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.label(RichText::new(t.signals_label).font(semi(13.0)).color(TEXT));
+                    ui.add_space(4.0);
                     if self.signals.is_empty() {
-                        ui.label(RichText::new(t.signals_none).size(11.0).color(MUTED));
+                        ui.label(RichText::new(t.signals_none).size(12.5).color(MUTED));
                     }
                     for s in &self.signals {
                         let selected = (self.vfo_hz - s.center_hz).abs() <= s.bandwidth_hz / 2.0;
-                        let mut text = format!("{:.3}  ·  {}  ·  {:.0} dB", s.center_hz / 1e6, freq::width(s.bandwidth_hz), s.snr_db);
-                        if let Some(name) = self.stations.name_near(s.center_hz - self.lo()) {
-                            text = format!("{name}  ·  {text}");
-                        }
-                        let text = RichText::new(text).monospace().size(12.0);
-                        let button = if selected {
-                            egui::Button::new(text.color(DEEP).strong()).fill(AMBER)
-                        } else {
-                            egui::Button::new(text.color(TEXT))
+                        let mut job = egui::text::LayoutJob::default();
+                        let mut add = |text: &str, font: FontId, color: Color32| {
+                            let gap = if job.is_empty() { 0.0 } else { 7.0 };
+                            job.append(text, gap, egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() });
                         };
-                        if ui.add(button.corner_radius(12)).on_hover_text(t.signal_tooltip).clicked() {
+                        if let Some(name) = self.stations.name_near(s.center_hz - self.lo()) {
+                            add(&name, semi(12.5), TEXT);
+                        }
+                        add(&format!("{:.3}", s.center_hz / 1e6), medium(12.5), if selected { AMBER } else { TEXT });
+                        add(&freq::width(s.bandwidth_hz), FontId::proportional(12.0), MUTED);
+                        add(&format!("{:.0} dB", s.snr_db), FontId::proportional(12.0), MUTED);
+                        let (fill, line) = if selected { (AMBER.gamma_multiply(0.14), AMBER.gamma_multiply(0.7)) } else { (PANEL, BORDER) };
+                        let button = egui::Button::new(job).fill(fill).stroke(Stroke::new(1.0, line)).min_size(vec2(0.0, 24.0));
+                        if ui.add(button).on_hover_text(t.signal_tooltip).clicked() {
                             picked = Some(s.center_hz);
                         }
                     }
@@ -1660,11 +1679,12 @@ impl SedirApp {
             .clone();
         let response = ui.interact(rect, ui.id().with("spectrum"), Sense::click_and_drag()).on_hover_text_at_pointer(self.t().spectrum_help);
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::same(10), DEEP);
+        painter.rect_filled(rect, CornerRadius::ZERO, DEEP);
+        painter.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, BORDER));
 
-        let full = rect.shrink(1.0);
+        let full = Rect::from_min_max(rect.min + vec2(0.0, 1.0), rect.max);
         let spec_rect = Rect::from_min_size(full.min, vec2(full.width(), full.height() * 0.45));
-        let axis_h = 20.0;
+        let axis_h = 24.0;
         let wf_rect = Rect::from_min_max(pos2(full.left(), spec_rect.bottom() + axis_h), full.max);
         painter.image(tex.id(), wf_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 
@@ -1678,12 +1698,13 @@ impl SedirApp {
         // dB grid.
         let (lo, hi) = self.range;
         let y_of = |db: f32| spec_rect.bottom() - (db - lo) / (hi - lo) * spec_rect.height();
-        let grid = Color32::from_rgb(26, 34, 46);
+        let grid = Color32::from_rgb(27, 31, 35);
+        let mut levels = Vec::new();
         let mut db = (lo / 10.0).ceil() * 10.0;
         while db < hi {
             let y = y_of(db);
             painter.line_segment([pos2(spec_rect.left(), y), pos2(spec_rect.right(), y)], Stroke::new(1.0, grid));
-            painter.text(pos2(spec_rect.left() + 6.0, y - 1.0), Align2::LEFT_BOTTOM, format!("{db:.0} dB"), FontId::monospace(10.0), MUTED);
+            levels.push((y, db));
             db += 10.0;
         }
 
@@ -1691,12 +1712,13 @@ impl SedirApp {
         let min_step = hz_per_px * 100.0;
         let step = nice_step(min_step);
         let axis = Rect::from_min_max(pos2(full.left(), spec_rect.bottom()), pos2(full.right(), wf_rect.top()));
-        painter.rect_filled(axis, CornerRadius::ZERO, BG);
+        painter.rect_filled(axis, CornerRadius::ZERO, PANEL);
         let mut f = (lo_hz / step).ceil() * step;
         while f <= hi_hz {
             let x = x_of(f);
             painter.line_segment([pos2(x, spec_rect.top()), pos2(x, spec_rect.bottom())], Stroke::new(1.0, grid));
-            painter.text(pos2(x, axis.center().y), Align2::CENTER_CENTER, axis_label(f, step), FontId::monospace(11.0), MUTED);
+            painter.text(pos2(x, axis.center().y), Align2::CENTER_CENTER, axis_label(f, step), FontId::proportional(12.0), MUTED);
+            painter.vline(x, axis.top()..=axis.top() + 4.0, Stroke::new(1.0, MUTED));
             f += step;
         }
 
@@ -1704,9 +1726,9 @@ impl SedirApp {
         for s in &self.signals {
             let half = (s.bandwidth_hz / 2.0).max(hz_per_px);
             let band = Rect::from_x_y_ranges(x_of(s.center_hz - half)..=x_of(s.center_hz + half), spec_rect.y_range());
-            painter.rect_filled(band, CornerRadius::ZERO, AMBER.gamma_multiply(0.07));
-            let tick = Rect::from_x_y_ranges(band.x_range(), spec_rect.top()..=spec_rect.top() + 3.0);
-            painter.rect_filled(tick, CornerRadius::ZERO, AMBER.gamma_multiply(0.6));
+            painter.rect_filled(band, CornerRadius::ZERO, Color32::from_white_alpha(6));
+            let tick = Rect::from_x_y_ranges(band.x_range(), spec_rect.top()..=spec_rect.top() + 2.0);
+            painter.rect_filled(tick, CornerRadius::ZERO, SPECTRUM.gamma_multiply(0.7));
         }
 
         // Spectrum: gradient fill below, line on top.
@@ -1724,7 +1746,7 @@ impl SedirApp {
             let mut mesh = Mesh::default();
             for p in &points {
                 let k = 1.0 - (p.y - spec_rect.top()) / spec_rect.height();
-                mesh.colored_vertex(*p, SPECTRUM.gamma_multiply(0.12 + 0.35 * k));
+                mesh.colored_vertex(*p, SPECTRUM.gamma_multiply(0.10 + 0.30 * k));
                 mesh.colored_vertex(pos2(p.x, spec_rect.bottom()), SPECTRUM.gamma_multiply(0.02));
             }
             for i in 0..n as u32 - 1 {
@@ -1733,7 +1755,18 @@ impl SedirApp {
                 mesh.add_triangle(a + 1, a + 3, a + 2);
             }
             painter.add(Shape::mesh(mesh));
-            painter.add(Shape::line(points, Stroke::new(1.3, SPECTRUM)));
+            painter.add(Shape::line(points, Stroke::new(1.2, SPECTRUM)));
+        }
+
+        // Levels of the grid, over the trace on a dark plate.
+        for (y, db) in levels {
+            if y < spec_rect.top() + 12.0 || y > spec_rect.bottom() - 10.0 {
+                continue;
+            }
+            let galley = painter.layout_no_wrap(format!("{db:.0}"), FontId::proportional(11.0), MUTED);
+            let r = Rect::from_min_size(pos2(spec_rect.left() + 4.0, y - galley.size().y / 2.0), galley.size() + vec2(8.0, 0.0));
+            painter.rect_filled(r, CornerRadius::same(2), DEEP.gamma_multiply(0.85));
+            painter.galley(r.min + vec2(4.0, 0.0), galley, MUTED);
         }
 
         // Station names above their peaks, strongest first; a label that would overlap one
@@ -1755,7 +1788,10 @@ impl SedirApp {
             if !(full.left()..=full.right()).contains(&x) {
                 continue;
             }
-            let galley = painter.layout_no_wrap(name, FontId::proportional(12.0), DEEP);
+            // The station listened to is amber, like everything tuned.
+            let tuned = (self.vfo_hz - s.center_hz).abs() <= s.bandwidth_hz / 2.0;
+            let (plate, ink) = if tuned { (AMBER, DEEP) } else { (CONTROL_HOVER, TEXT) };
+            let galley = painter.layout_no_wrap(name, semi(12.0), ink);
             let size = galley.size() + vec2(10.0, 4.0);
             let peak_y = y_of(s.peak_db).clamp(spec_rect.top() + 40.0, spec_rect.bottom());
             let spot = (0..3).map(|row| {
@@ -1763,8 +1799,8 @@ impl SedirApp {
                 Rect::from_min_size(pos2((x - size.x / 2.0).clamp(full.left() + 2.0, full.right() - size.x - 2.0), bottom - size.y), size)
             });
             if let Some(r) = spot.into_iter().find(|r| r.top() >= spec_rect.top() + 30.0 && !placed.iter().any(|p| p.expand(2.0).intersects(*r))) {
-                painter.rect_filled(r, CornerRadius::same(4), AMBER.gamma_multiply(0.9));
-                painter.galley(r.min + vec2(5.0, 2.0), galley, DEEP);
+                painter.rect_filled(r, CornerRadius::same(3), plate);
+                painter.galley(r.min + vec2(5.0, 2.0), galley, ink);
                 placed.push(r);
             }
         }
@@ -1790,9 +1826,9 @@ impl SedirApp {
                 let mut pos = pos2(a.max(full.left()) + 3.0, spec_rect.bottom() - 8.0);
                 for (n, &j) in group.iter().enumerate() {
                     if n > 0 {
-                        pos.x = painter.text(pos, Align2::LEFT_BOTTOM, " / ", FontId::proportional(10.0), MUTED).right();
+                        pos.x = painter.text(pos, Align2::LEFT_BOTTOM, " / ", FontId::proportional(11.0), MUTED).right();
                     }
-                    pos.x = painter.text(pos, Align2::LEFT_BOTTOM, self.ft[j].name(), FontId::proportional(10.0), ft_color(j)).right();
+                    pos.x = painter.text(pos, Align2::LEFT_BOTTOM, self.ft[j].name(), semi(11.0), ft_color(j)).right();
                 }
             }
         }
@@ -1810,10 +1846,10 @@ impl SedirApp {
         let vx = x_of(self.vfo_hz);
         if (full.left()..=full.right()).contains(&vx) {
             painter.line_segment([pos2(vx, spec_rect.top()), pos2(vx, wf_rect.bottom())], Stroke::new(1.5, AMBER));
-            let galley = painter.layout_no_wrap(mhz_text(self.vfo_hz), FontId::monospace(11.0), DEEP);
+            let galley = painter.layout_no_wrap(mhz_text(self.vfo_hz), semi(12.0), DEEP);
             let x = (vx - galley.size().x / 2.0 - 6.0).clamp(full.left() + 2.0, full.right() - galley.size().x - 14.0);
             let tag = Rect::from_min_size(pos2(x, spec_rect.top() + 6.0), galley.size() + vec2(12.0, 4.0));
-            painter.rect_filled(tag, CornerRadius::same(4), AMBER);
+            painter.rect_filled(tag, CornerRadius::same(3), AMBER);
             painter.galley(tag.min + vec2(6.0, 2.0), galley, DEEP);
         }
 
@@ -1821,7 +1857,7 @@ impl SedirApp {
         if let Some(pos) = response.hover_pos() {
             painter.line_segment([pos2(pos.x, spec_rect.top()), pos2(pos.x, wf_rect.bottom())], Stroke::new(1.0, Color32::from_white_alpha(60)));
             let label = format!("{} MHz", mhz_text(hz_of(pos.x)));
-            let galley = painter.layout_no_wrap(label, FontId::monospace(12.0), TEXT);
+            let galley = painter.layout_no_wrap(label, medium(12.5), TEXT);
             let at = pos2((pos.x + 10.0).min(spec_rect.right() - galley.size().x - 12.0), spec_rect.top() + 34.0);
             let bg = Rect::from_min_size(at - vec2(6.0, 3.0), galley.size() + vec2(12.0, 6.0));
             painter.rect_filled(bg, CornerRadius::same(4), Color32::from_black_alpha(190));
@@ -1880,34 +1916,30 @@ impl SedirApp {
         let t = self.t();
         ui.horizontal(|ui| {
             let synced = self.rds.as_ref().is_some_and(|r| r.synced);
-            let badge = egui::Button::new(RichText::new("RDS").size(11.0).strong().color(DEEP))
-                .fill(if synced { ACCENT } else { MUTED })
-                .corner_radius(4)
-                .sense(Sense::hover());
-            ui.add(badge);
+            badge(ui, "RDS", if synced { ACCENT } else { MUTED });
             let Some(r) = self.rds.as_ref().filter(|r| r.pi.is_some()) else {
                 ui.label(RichText::new(t.rds_searching).size(12.0).color(MUTED));
                 return;
             };
-            ui.label(RichText::new(r.ps.trim()).size(20.0).monospace().strong().color(AMBER));
+            ui.label(RichText::new(r.ps.trim()).font(semi(19.0)).color(AMBER));
             if let Some(pi) = r.pi {
-                ui.label(RichText::new(format!("PI {pi:04X}")).size(12.0).monospace().color(MUTED));
+                ui.label(RichText::new(format!("PI {pi:04X}")).size(12.5).color(MUTED));
             }
             if let Some(pty) = r.pty.filter(|&p| p > 0) {
                 ui.label(RichText::new(t.pty[pty as usize & 31]).size(13.0).color(TEXT));
             }
             let flag = |ui: &mut egui::Ui, on: bool, text: &str| {
-                ui.label(RichText::new(text).size(11.0).strong().monospace().color(if on { WARN } else { MUTED.gamma_multiply(0.6) }))
+                ui.label(RichText::new(text).font(semi(12.0)).color(if on { WARN } else { MUTED.gamma_multiply(0.6) }))
                     .on_hover_text(t.traffic_tooltip);
             };
             flag(ui, r.tp, "TP");
             flag(ui, r.ta, "TA");
             if let Some(c) = r.clock {
-                ui.label(RichText::new(format!("{} {}", t.clock, c.local_hm())).size(12.0).monospace().color(TEXT));
+                ui.label(RichText::new(format!("{} {}", t.clock, c.local_hm())).size(12.5).color(TEXT));
             }
             if !r.af.is_empty() {
                 let list = r.af.iter().map(|f| format!("{:.1}", f / 1e6)).collect::<Vec<_>>().join("  ");
-                ui.label(RichText::new(format!("AF {}", r.af.len())).size(12.0).monospace().color(MUTED)).on_hover_text(format!("{}\n{list}", t.af_tooltip));
+                ui.label(RichText::new(format!("AF {}", r.af.len())).size(12.5).color(MUTED)).on_hover_text(format!("{}\n{list}", t.af_tooltip));
             }
             ui.add_space(8.0);
             ui.label(RichText::new(&r.radio_text).size(14.0).color(TEXT));
@@ -1919,14 +1951,10 @@ impl SedirApp {
         let t = self.t();
         let info = self.listener.cw().unwrap_or_default();
         ui.horizontal(|ui| {
-            let badge = egui::Button::new(RichText::new("CW").size(11.0).strong().color(DEEP))
-                .fill(if info.signal { ACCENT } else { MUTED })
-                .corner_radius(4)
-                .sense(Sense::hover());
-            ui.add(badge).on_hover_text(t.cw_tooltip);
+            badge(ui, "CW", if info.signal { ACCENT } else { MUTED }).on_hover_text(t.cw_tooltip);
             dot(ui, if info.key_down { AMBER } else { MUTED.gamma_multiply(0.4) });
             if info.signal {
-                ui.label(RichText::new(format!("{:.0} WPM", info.wpm)).size(12.0).monospace().color(MUTED));
+                ui.label(RichText::new(format!("{:.0} WPM", info.wpm)).size(12.5).color(MUTED));
             }
             if info.text.is_empty() {
                 ui.label(RichText::new(t.cw_waiting).size(12.0).color(MUTED));
@@ -1945,13 +1973,9 @@ impl SedirApp {
         let t = self.t();
         let info = self.listener.data().unwrap_or_default();
         ui.horizontal(|ui| {
-            let badge = egui::Button::new(RichText::new(self.mode.name()).size(11.0).strong().color(DEEP))
-                .fill(if info.signal { ACCENT } else { MUTED })
-                .corner_radius(4)
-                .sense(Sense::hover());
-            ui.add(badge).on_hover_text(if self.mode == Mode::Rtty { t.rtty_tooltip } else { t.psk_tooltip });
+            badge(ui, self.mode.name(), if info.signal { ACCENT } else { MUTED }).on_hover_text(if self.mode == Mode::Rtty { t.rtty_tooltip } else { t.psk_tooltip });
             if !info.detail.is_empty() {
-                ui.label(RichText::new(&info.detail).size(12.0).monospace().color(MUTED));
+                ui.label(RichText::new(&info.detail).size(12.5).color(MUTED));
             }
             if info.text.is_empty() {
                 ui.label(RichText::new(t.data_waiting).size(12.0).color(MUTED));
@@ -1987,7 +2011,7 @@ impl SedirApp {
                 let expected = self.stream_rate.unwrap_or(self.sample_rate);
                 let percent = (self.stats.measured_rate / expected * 100.0).min(100.0);
                 let c = if percent >= 98.0 { GOOD } else if percent >= 90.0 { WARN } else { BAD };
-                ui.add_space(12.0);
+                divider(ui, 14.0);
                 ui.label(RichText::new(fill(t.stream, &[&freq::rate(self.stats.measured_rate), &format!("{percent:.0}")])).size(12.0).color(c))
                     .on_hover_text(t.stream_tooltip);
                 let lost = self.stats.overflows + self.stats.dropped_blocks;
@@ -1996,9 +2020,15 @@ impl SedirApp {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("GPL-3.0").size(11.0).color(MUTED));
-                ui.label(RichText::new("yAtölye").size(13.0).strong().color(AMBER));
-                ui.label(RichText::new(format!("SeDiR {} ·", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED));
+                let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let clock = utc_hms(secs);
+                ui.label(RichText::new(format!("{}:{}:{} UTC", &clock[..2], &clock[2..4], &clock[4..])).font(medium(12.5)).color(TEXT));
+                divider(ui, 14.0);
+                ui.label(RichText::new("GPL-3.0").size(12.0).color(MUTED));
+                divider(ui, 14.0);
+                ui.label(RichText::new("yAtölye").font(semi(12.5)).color(AMBER));
+                divider(ui, 14.0);
+                ui.label(RichText::new(format!("SeDiR {}", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED));
             });
         });
     }
@@ -2042,40 +2072,42 @@ impl eframe::App for SedirApp {
         if self.handle.is_some() {
             // Keeps the signal meter moving between spectrum frames.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        } else {
+            // The clock in the status bar.
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
 
-        let bar = egui::Frame::new().fill(CARD).inner_margin(egui::Margin::symmetric(14, 8));
+        let bar = egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 8));
         egui::Panel::top("header").frame(bar).show(ui, |ui| self.header(ui));
         egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(DEEP).inner_margin(egui::Margin::symmetric(12, 4)))
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 4)))
             .show(ui, |ui| self.status_bar(ui));
         // The settings run the full height beside the spectrum. In two columns when the
         // window is wide, or when one column would not fit in its height and there is
         // room beside the spectrum; otherwise one column that scrolls.
-        let side = egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(10));
+        let side = egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 5));
         let width = ui.available_width();
         let overflows = self.cards_height > ui.available_height() - 20.0;
         if width >= WIDE_WINDOW || (overflows && width >= TWO_COLUMNS_MIN) {
-            let a = egui::Panel::left("sidebar_a").resizable(true).default_size(310.0).size_range(270.0..=440.0).frame(side)
+            let a = egui::Panel::left("sidebar_a").resizable(true).default_size(320.0).size_range(290.0..=440.0).frame(side)
                 .show(ui, |ui| self.sidebar(ui, &[0, 1, 5]));
-            let b = egui::Panel::left("sidebar_b").resizable(true).default_size(310.0).size_range(270.0..=440.0)
-                .frame(side.inner_margin(egui::Margin { left: 0, ..egui::Margin::same(10) }))
+            let b = egui::Panel::left("sidebar_b").resizable(true).default_size(320.0).size_range(290.0..=440.0).frame(side)
                 .show(ui, |ui| self.sidebar(ui, &[2, 3, 4]));
             self.cards_height = a.inner + b.inner;
         } else {
-            self.cards_height = egui::Panel::left("sidebar").resizable(true).default_size(310.0).size_range(270.0..=440.0).frame(side)
+            self.cards_height = egui::Panel::left("sidebar").resizable(true).default_size(320.0).size_range(290.0..=440.0).frame(side)
                 .show(ui, |ui| self.sidebar(ui, &[0, 1, 2, 3, 4, 5]))
                 .inner;
         }
         self.rds = if self.mode == Mode::Wfm && self.opened { self.listener.rds() } else { None };
         if self.mode == Mode::Wfm && self.opened {
             egui::Panel::bottom("rds")
-                .frame(egui::Frame::new().fill(CARD).inner_margin(egui::Margin::symmetric(14, 6)))
+                .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 6)))
                 .show(ui, |ui| self.rds_bar(ui));
         }
         if self.ft.iter().any(|d| d.on) && self.opened {
             // Beside the spectrum, full height, or below it; drag the inner edge to resize.
-            let frame = egui::Frame::new().fill(CARD).inner_margin(egui::Margin::symmetric(14, 6));
+            let frame = egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 6));
             if self.settings.ft_right.unwrap_or(width >= FT_RIGHT_MIN) {
                 egui::Panel::right("ft8_side")
                     .resizable(true)
@@ -2095,17 +2127,17 @@ impl eframe::App for SedirApp {
         }
         if self.mode == Mode::Cw && self.opened {
             egui::Panel::bottom("cw")
-                .frame(egui::Frame::new().fill(CARD).inner_margin(egui::Margin::symmetric(14, 6)))
+                .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 6)))
                 .show(ui, |ui| self.cw_bar(ui));
         }
         if self.mode.is_data() && self.opened {
             egui::Panel::bottom("data")
-                .frame(egui::Frame::new().fill(CARD).inner_margin(egui::Margin::symmetric(14, 6)))
+                .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 6)))
                 .show(ui, |ui| self.data_bar(ui));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(10)))
+            .frame(egui::Frame::new().fill(BG))
             .show(ui, |ui| self.central(ui));
     }
 }
@@ -2127,21 +2159,12 @@ fn reason_text(r: Reason, t: &Strings) -> &'static str {
     t.reasons[i]
 }
 
-/// Horizontal meter of the listened signal's power, with the squelch level marked.
-fn level_bar(ui: &mut egui::Ui, db: f32, squelch: Option<f32>) {
-    let (lo, hi) = (-120.0f32, 0.0f32);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(4), DEEP);
-    let k = ((db - lo) / (hi - lo)).clamp(0.0, 1.0);
-    let open = squelch.is_none_or(|s| db >= s);
-    let fill_rect = Rect::from_min_size(rect.min, vec2(rect.width() * k, rect.height()));
-    painter.rect_filled(fill_rect, CornerRadius::same(4), if open { ACCENT } else { MUTED });
-    if let Some(s) = squelch {
-        let x = rect.left() + rect.width() * ((s - lo) / (hi - lo)).clamp(0.0, 1.0);
-        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0, AMBER));
-    }
-    painter.text(rect.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, format!("{db:.0} dBFS"), FontId::monospace(10.0), TEXT);
+/// Width of the buttons after a text field.
+const ENTRY_BUTTON: f32 = 64.0;
+
+/// A one-line text field as tall as the buttons beside it.
+fn field(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).min_size(vec2(0.0, 26.0)).vertical_align(egui::Align::Center)
 }
 
 /// Text size for a screen `height` points tall (after the system's own display
@@ -2164,7 +2187,7 @@ fn ft_color(k: usize) -> Color32 {
 
 /// A grid row that starts a slot: its name, then a thin line to the right edge.
 fn slot_line(ui: &mut egui::Ui, columns: usize, color: Color32, text: &str) {
-    let label = ui.label(RichText::new(text).size(10.0).color(color.gamma_multiply(0.8)));
+    let label = ui.label(RichText::new(text).font(semi(11.0)).color(color));
     let y = label.rect.center().y;
     let right = ui.clip_rect().right() - 4.0;
     if right > label.rect.right() + 8.0 {

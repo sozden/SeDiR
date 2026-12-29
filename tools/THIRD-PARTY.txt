@@ -27,3 +27,6 @@ and the RTL-SDR Blog driver release.
 FT8/FT4: the LDPC code tables, CRC and message encoding follow WSJT-X (GPL-3.0),
 https://sourceforge.net/projects/wsjt/ - by Joe Taylor K1JT, Steve Franke K9AN,
 Bill Somerville G4WJS and the WSJT-X team.
+
+IBM Plex Sans (built into the program) - SIL Open Font License 1.1, (c) IBM Corp.
+  https://github.com/IBM/plex - license text in OFL-IBMPlexSans.txt

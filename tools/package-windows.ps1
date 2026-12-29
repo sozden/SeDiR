@@ -42,6 +42,7 @@ foreach ($m in "rtlsdrSupport.dll", "HackRFSupport.dll") {
 
 Copy-Item LICENSE (Join-Path $out "LICENSE.txt")
 Copy-Item tools\THIRD-PARTY.txt $out
+Copy-Item assets\fonts\OFL-IBMPlexSans.txt $out
 Copy-Item README.md (Join-Path $out "README.md")
 
 $zip = Join-Path $root "dist\$name.zip"

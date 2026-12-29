@@ -18,6 +18,7 @@ cp target/release/sedir "$out/"
 strip "$out/sedir"
 cp README.md "$out/"
 cp LICENSE "$out/LICENSE.txt"
+cp assets/fonts/OFL-IBMPlexSans.txt "$out/"
 cp assets/sedir-logo.svg "$out/sedir.svg"
 cat > "$out/sedir.desktop" <<'EOF'
 [Desktop Entry]
