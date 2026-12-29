@@ -38,6 +38,8 @@ pub struct Settings {
     /// The same for FT4.
     pub ft4_on: Option<bool>,
     pub ft4_dial_hz: Option<f64>,
+    pub aprs_on: Option<bool>,
+    pub aprs_hz: Option<f64>,
     /// Sample rate chosen for each device (by its arguments): the widest band may be more
     /// than its link carries (a Pluto on 100 Mbit Ethernet), so the working one is kept.
     pub device_rates: Vec<(String, f64)>,
@@ -101,6 +103,8 @@ impl Settings {
                 "ft8_dial_hz" => s.ft8_dial_hz = value.parse().ok(),
                 "ft4_on" => s.ft4_on = value.parse().ok(),
                 "ft4_dial_hz" => s.ft4_dial_hz = value.parse().ok(),
+                "aprs_on" => s.aprs_on = value.parse().ok(),
+                "aprs_hz" => s.aprs_hz = value.parse().ok(),
                 // "<rate> <device arguments>"; the arguments may contain spaces.
                 "device_rate" => {
                     if let Some((rate, args)) = value.split_once(' ') {
@@ -186,6 +190,12 @@ impl Settings {
         if let Some(d) = self.ft4_dial_hz {
             out += &format!("ft4_dial_hz={d}\n");
         }
+        if let Some(a) = self.aprs_on {
+            out += &format!("aprs_on={a}\n");
+        }
+        if let Some(a) = self.aprs_hz {
+            out += &format!("aprs_hz={a}\n");
+        }
         for (args, rate) in &self.device_rates {
             out += &format!("device_rate={rate} {args}\n");
         }
@@ -237,6 +247,8 @@ mod tests {
             ft8_dial_hz: Some(10_489.54e6),
             ft4_on: Some(false),
             ft4_dial_hz: Some(14.08e6),
+            aprs_on: Some(true),
+            aprs_hz: Some(144.8e6),
             device_rates: vec![("driver=rtlsdr,label=Generic RTL2832U OEM :: 00000001".into(), 2.4e6), ("ip:192.168.1.10".into(), 3e6)],
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

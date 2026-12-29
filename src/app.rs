@@ -7,6 +7,7 @@ use eframe::egui::{
     TextureOptions, pos2, vec2,
 };
 
+use sedir::aprs::{self, Aprs};
 use sedir::audio::{self, AudioBuffer, AudioOutput, OutputDevice, Volume};
 use sedir::bandplan;
 use sedir::beacon::{self, BeaconStatus, QO100_BEACON_HZ, SharedBeacon};
@@ -77,6 +78,8 @@ const BEACON_ID: u32 = 4;
 const FT_IDS: [u32; 2] = [5, 6];
 /// The one naming the signals in view.
 const IDENTIFY_ID: u32 = 7;
+/// The APRS decoder.
+const APRS_ID: u32 = 8;
 /// Audio range of FT8/FT4 above the dial frequency (Hz), shaded on the spectrum.
 const FT8_AUDIO_HZ: (f64, f64) = (100.0, 3100.0);
 
@@ -155,6 +158,10 @@ pub struct SedirApp {
     beacon: Option<SharedBeacon>,
     /// FT8 and FT4.
     ft: [FtDecoder; 2],
+    aprs: Aprs,
+    aprs_on: bool,
+    /// APRS channel (radio frequency, Hz).
+    aprs_hz: f64,
     sample_rate: f64,
     gain_db: f64,
     auto_gain: bool,
@@ -237,6 +244,9 @@ impl SedirApp {
         let beacon_lock = settings.beacon_lock.unwrap_or(true);
         let auto_mode = settings.auto_mode.unwrap_or(true);
         let mut app = Self {
+            aprs: Aprs::default(),
+            aprs_on: settings.aprs_on.unwrap_or(false),
+            aprs_hz: settings.aprs_hz.unwrap_or(aprs::CHANNELS[0].0),
             ft: [
                 FtDecoder {
                     worker: Ft8::new(&FT8),
@@ -565,6 +575,11 @@ impl SedirApp {
             let (tx, rx) = mpsc::sync_channel(LISTEN_QUEUE);
             self.send(Command::Subscribe(IDENTIFY_ID, tx));
             self.identities.spawn(rx);
+        }
+        if !self.is_rig() {
+            let (tx, rx) = mpsc::sync_channel(LISTEN_QUEUE);
+            self.send(Command::Subscribe(APRS_ID, tx));
+            self.aprs.spawn(rx);
         }
         for k in 0..self.ft.len() {
             let (tx, rx) = mpsc::sync_channel(LISTEN_QUEUE);
@@ -1248,6 +1263,100 @@ impl SedirApp {
                 }
             }
         }
+        ui.add_space(6.0);
+        self.aprs_settings(ui);
+    }
+
+    fn save_aprs(&mut self) {
+        (self.settings.aprs_on, self.settings.aprs_hz) = (Some(self.aprs_on), Some(self.aprs_hz));
+        self.settings.save();
+    }
+
+    fn aprs_settings(&mut self, ui: &mut egui::Ui) {
+        let t = self.t();
+        if toggle(ui, &mut self.aprs_on, t.aprs_decode).on_hover_text(t.aprs_tooltip).changed() {
+            self.save_aprs();
+        }
+        let mut hz = self.aprs_hz;
+        row(ui, t.aprs_channel, None, |ui| {
+            let names = || aprs::CHANNELS.iter().map(|c| c.0).zip(t.aprs_channels);
+            let current = names().find(|c| c.0 == hz).map_or("…", |c| c.1);
+            const MHZ_WIDTH: f32 = 116.0;
+            let width = ui.available_width() - MHZ_WIDTH - ui.spacing().item_spacing.x;
+            egui::ComboBox::from_id_salt("aprs_channel").width(width).truncate().selected_text(current).show_ui(ui, |ui| {
+                for (value, name) in names() {
+                    ui.selectable_value(&mut hz, value, format!("{name} · {}", freq::short(value)));
+                }
+            });
+            let mut mhz = hz / 1e6;
+            let edit = egui::DragValue::new(&mut mhz).speed(0.0125).max_decimals(4).suffix(" MHz");
+            if ui.add_sized(vec2(ui.available_width(), 26.0), edit).changed() {
+                hz = (mhz * 1e6).round();
+            }
+        });
+        if hz != self.aprs_hz {
+            self.aprs_hz = hz;
+            self.save_aprs();
+        }
+        row(ui, "", None, |ui| {
+            if ui.add_sized(vec2(ui.available_width(), 26.0), egui::Button::new(t.aprs_listen)).clicked() {
+                self.set_mode(Mode::Nfm);
+                self.bandwidth_hz = aprs::CHANNEL_WIDTH_HZ;
+                self.set_vfo(hz);
+            }
+        });
+        if self.aprs_on && self.opened {
+            let note = if self.is_rig() { Some(t.aprs_rig) } else { (!self.aprs_inside()).then_some(t.aprs_outside) };
+            if let Some(note) = note {
+                ui.label(RichText::new(note).size(12.0).color(WARN));
+            }
+        }
+    }
+
+    /// Whether the APRS channel lies in the received band.
+    fn aprs_inside(&self) -> bool {
+        (self.aprs_hz - self.center_hz).abs() < self.sample_rate / 2.0 - aprs::CHANNEL_WIDTH_HZ
+    }
+
+    /// Decoded APRS packets, newest at the bottom.
+    fn aprs_panel(&mut self, ui: &mut egui::Ui) {
+        let t = self.t();
+        let packets = self.aprs.packets();
+        ui.horizontal(|ui| {
+            badge(ui, "APRS", ACCENT).on_hover_text(t.aprs_tooltip);
+            ui.label(RichText::new(mhz_text(self.aprs_hz)).font(medium(13.0)).color(TEXT));
+            let text = if packets.is_empty() { t.aprs_waiting.to_string() } else { fill(t.aprs_count, &[&packets.len()]) };
+            ui.label(RichText::new(text).size(12.0).color(MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new(RichText::new(t.ft8_clear).size(12.5)).min_size(vec2(0.0, 24.0))).clicked() {
+                    self.aprs.clear();
+                }
+            });
+        });
+        egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            egui::Grid::new("aprs_packets").num_columns(4).spacing(vec2(14.0, 0.0)).min_row_height(16.0).striped(true).show(ui, |ui| {
+                for h in ["UTC", t.aprs_from, t.aprs_place, t.aprs_text] {
+                    ui.label(RichText::new(h).size(12.0).color(MUTED));
+                }
+                ui.end_row();
+                for p in &packets {
+                    let mono = |s: String, color: Color32| RichText::new(s).size(13.0).monospace().color(color);
+                    let path = if p.path.is_empty() { "–".to_string() } else { p.path.join(", ") };
+                    let details = format!("{}\n{}", fill(t.aprs_via, &[&p.to, &path]), p.raw);
+                    ui.label(mono(utc_hms(p.time), MUTED));
+                    ui.label(mono(p.from.clone(), GOOD)).on_hover_text(&details);
+                    let place = p.position.map_or("–".into(), |at| format!("{} {}", aprs::locator(at), degrees(at)));
+                    ui.label(mono(place, if p.position.is_some() { TEXT } else { MUTED }));
+                    let mut text = p.about.as_ref().map_or(String::new(), |a| format!("[{a}] "));
+                    text += &p.text;
+                    if let Some((speed, course)) = p.motion {
+                        text += &format!(" · {speed:.0} km/h {course:.0}°");
+                    }
+                    ui.label(mono(text, TEXT)).on_hover_text(&details);
+                    ui.end_row();
+                }
+            });
+        });
     }
 
     /// Status line of one slot decoder above the message list.
@@ -1956,6 +2065,15 @@ impl SedirApp {
             }
         }
 
+        if self.aprs_on {
+            let (a, b) = (x_of(self.aprs_hz - aprs::CHANNEL_WIDTH_HZ / 2.0), x_of(self.aprs_hz + aprs::CHANNEL_WIDTH_HZ / 2.0));
+            if b > full.left() && a < full.right() {
+                let x = a.max(full.left())..=b.max(a + 3.0).min(full.right());
+                painter.rect_filled(Rect::from_x_y_ranges(x, spec_rect.bottom() - 6.0..=spec_rect.bottom()), CornerRadius::ZERO, ACCENT.gamma_multiply(0.7));
+                painter.text(pos2(a.max(full.left()) + 3.0, spec_rect.bottom() - 8.0), Align2::LEFT_BOTTOM, "APRS", semi(11.0), ACCENT);
+            }
+        }
+
         // Band the demodulator hears.
         let (plo, phi) = self.mode.passband(self.bandwidth_hz);
         let (ax, bx) = (x_of(self.vfo_hz + plo), x_of(self.vfo_hz + phi).max(x_of(self.vfo_hz + plo) + 2.0));
@@ -2192,6 +2310,7 @@ impl eframe::App for SedirApp {
         for d in &self.ft {
             d.worker.set_dial((d.on && self.opened).then(|| d.dial_hz - lo));
         }
+        self.aprs.set_channel((self.aprs_on && self.opened).then(|| self.aprs_hz - lo));
         if self.handle.is_some() {
             // Keeps the signal meter moving between spectrum frames.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
@@ -2247,6 +2366,14 @@ impl eframe::App for SedirApp {
                     .show(ui, |ui| self.ft8_panel(ui, false));
             }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if self.aprs_on && self.opened && !self.is_rig() {
+            egui::Panel::bottom("aprs")
+                .resizable(true)
+                .default_size(150.0)
+                .size_range(80.0..=600.0)
+                .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 6)))
+                .show(ui, |ui| self.aprs_panel(ui));
         }
         if self.mode == Mode::Cw && self.opened {
             egui::Panel::bottom("cw")
@@ -2332,6 +2459,12 @@ fn slot_line(ui: &mut egui::Ui, columns: usize, color: Color32, text: &str) {
         ui.label("");
     }
     ui.end_row();
+}
+
+/// Latitude and longitude, e.g. "36.1413°N 29.5753°E".
+fn degrees((lat, lon): (f64, f64)) -> String {
+    let side = |v: f64, plus: char, minus: char| format!("{:.4}°{}", v.abs(), if v < 0.0 { minus } else { plus });
+    format!("{} {}", side(lat, 'N', 'S'), side(lon, 'E', 'W'))
 }
 
 /// Unix seconds → "HHMMSS" (UTC), as FT8 programs show slot times.
@@ -2427,6 +2560,7 @@ mod tests {
     fn formats_and_steps() {
         assert_eq!(mhz_text(145_500_000.0), "145.500 000");
         assert_eq!(mhz_text(7_074_250.0), "7.074 250");
+        assert_eq!(degrees((36.14133, -29.5753)), "36.1413°N 29.5753°W");
         assert_eq!(nice_step(130_000.0), 200_000.0);
         assert_eq!(nice_step(0.7), 1.0);
         assert_eq!(axis_label(145.25e6, 2.5e5), "145.2");

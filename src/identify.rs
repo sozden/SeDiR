@@ -275,6 +275,15 @@ fn active(x: &[C32], window: usize) -> Vec<bool> {
     (0..x.len()).map(|i| smooth[(i + w / 2).min(x.len() - 1)] > level * 0.25).collect()
 }
 
+/// Variation of the amplitude while on, `guard` samples away from the edges of bursts,
+/// relative to its mean.
+fn evenness(x: &[C32], on: &[bool], guard: usize) -> f32 {
+    let steady: Vec<f32> = (guard..x.len().saturating_sub(guard)).filter(|&i| on[i] && on[i - guard] && on[i + guard]).map(|i| x[i].norm()).collect();
+    let count = steady.len().max(1) as f32;
+    let mean = steady.iter().sum::<f32>() / count;
+    (steady.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / count).sqrt() / mean.max(1e-30)
+}
+
 /// Instantaneous frequency (Hz) where the signal is on, zero elsewhere.
 fn discriminate(x: &[C32], on: &[bool], rate: f64) -> Vec<f32> {
     let k = (rate / (2.0 * PI)) as f32;
@@ -535,8 +544,8 @@ fn two_tones(audio: &[f32], rate: f64, low: f64, high: f64) -> f64 {
             }
         }
     }
-    // Both tones must be used.
-    if all < (rate * 0.05) as usize || lo.min(hi) * 6 < lo.max(hi) { 0.0 } else { (lo + hi) as f64 / all as f64 }
+    // Both tones must be used; the flags before a packet hold one seven times as long.
+    if all < (rate * 0.05) as usize || lo.min(hi) * 14 < lo.max(hi) { 0.0 } else { (lo + hi) as f64 / all as f64 }
 }
 
 /// LoRa: chirps sweeping the whole channel. Multiplied by the opposite chirp, those of
@@ -635,14 +644,21 @@ pub fn identify(cap: &Capture, hz: f64, width_hz: f64) -> Option<Identity> {
             }
         }
     }
+    // Packet radio: two tones in the sound of an FM channel. Taken wider than it looks,
+    // as the flags before a packet fill only part of its width.
+    if (3e3..20e3).contains(&width) && mhz > 25.0 && !broadcast {
+        let rate = 48e3;
+        let x = cap.channel(center, rate, 9e3);
+        let on = active(&x, 24);
+        let sound = discriminate(&x, &on, rate);
+        if evenness(&x, &on, 48) < 0.2 + 0.7 / (snr as f32).sqrt() && two_tones(&boxcar(&sound, 6), rate, 1200.0, 2200.0) > 0.6 {
+            return result(Kind::Packet, true, None);
+        }
+    }
     let rate = if width < 2.5e3 { 12e3 } else if width < 14e3 { 48e3 } else { 96e3 };
     let x = cap.channel(center, rate, (width * 0.6).max(200.0));
     let on = active(&x, (rate / 2e3) as usize);
-    // Amplitude while on, away from the edges of bursts.
-    let guard = (rate / 1e3) as usize;
-    let steady: Vec<f32> = (guard..x.len().saturating_sub(guard)).filter(|&i| on[i] && on[i - guard] && on[i + guard]).map(|i| x[i].norm()).collect();
-    let mean = steady.iter().sum::<f32>() / steady.len().max(1) as f32;
-    let cv = (steady.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / steady.len().max(1) as f32).sqrt() / mean.max(1e-30);
+    let cv = evenness(&x, &on, (rate / 1e3) as usize);
     let constant = cv < 0.15 + 0.7 / (snr as f32).sqrt();
     let duty = on.iter().filter(|v| **v).count() as f64 / on.len().max(1) as f64;
 
@@ -667,10 +683,6 @@ pub fn identify(cap: &Capture, hz: f64, width_hz: f64) -> Option<Identity> {
 
     if constant && width > 2.5e3 && !broadcast {
         let d = discriminate(&x, &on, rate);
-        let share = two_tones(&boxcar(&d, (rate / 8e3) as usize), rate, 1200.0, 2200.0);
-        if share > 0.6 {
-            return result(Kind::Packet, true, None);
-        }
         // Data: the tone changes come at multiples of one symbol time.
         let smooth = boxcar(&d, ((rate / width) as usize).max(2));
         let steps: Vec<f32> = smooth.windows(3).map(|w| (w[2] - w[0]) * (w[2] - w[0])).collect();
@@ -1229,6 +1241,25 @@ mod tests {
         let ook = band(0.8, 1.2e6, 1e-7, |t| if keys[(t / 400e-6) as usize] { Complex::from_polar(1.0, 2.0 * PI * 200e3 * t) } else { Complex::default() });
         let got = named(ook, 1.2e6, 433.72e6, 200e3, 6e3).unwrap();
         assert_eq!(got.kind, Kind::Ook, "{got:?}");
+    }
+
+    #[test]
+    fn packet_radio() {
+        let sound = crate::aprs::tests::sound(&crate::aprs::tests::example(), 1.2e6, 1.0);
+        // The whole packet, and only the flags before it (heard on 144.8 MHz for 0.7 s).
+        for (seconds, start) in [(0.9, 0.1), (0.45, 0.2)] {
+            let mut phase = 0.0;
+            // 2 kHz off tune.
+            let samples = band(seconds, 1.2e6, 2e-6, |t| match sound.get(((t - start) * 1.2e6).max(0.0) as usize).filter(|_| t > start) {
+                Some(&v) => {
+                    phase += 2.0 * PI * (v as f64 * 3e3 + 202e3) / 1.2e6;
+                    Complex::from_polar(1.0, phase)
+                }
+                None => Complex::default(),
+            });
+            let got = named(samples, 1.2e6, 144.6e6, 200e3, 12e3).unwrap();
+            assert_eq!((got.kind, got.certain), (Kind::Packet, true), "{got:?}");
+        }
     }
 
     #[test]

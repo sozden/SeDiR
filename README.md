@@ -29,6 +29,8 @@ is recognised, tuned and demodulated.
   your choice. Automatic mode recognition from the signal and the band plan.
 - **Text decoding:** CW, RTTY (45.45/50/75 Bd, 170–850 Hz shift found by itself) and PSK31
   in a strip under the spectrum.
+- **APRS:** packets on 144.800 MHz (or another channel) decoded in the background, with
+  sender, position, locator and contents. Needs an SDR receiver.
 - **FT8 and FT4**, together or apart, with SNR, time offset and audio frequency for each
   message. Time comes from the PC clock: keep it on UTC (GPS or NTP).
 - **QO-100:** LNB converter setting and lock to the lower CW beacon, which corrects the
@@ -162,6 +164,8 @@ tıklayınca türü tanınır, ayarlanır ve demodüle edilir.
   Sinyalden ve bant planından otomatik tür tanıma.
 - **Metin çözme:** CW, RTTY (45.45/50/75 Bd, 170–850 Hz kayma kendiliğinden bulunur) ve PSK31,
   spektrumun altındaki şeritte.
+- **APRS:** 144.800 MHz'teki (ya da başka bir kanaldaki) paketler arka planda çözülür;
+  gönderen, konum, lokatör ve içerik gösterilir. SDR alıcı ister.
 - **FT8 ve FT4**, birlikte ya da ayrı; her mesaj için SNR, zaman farkı ve ses frekansı.
   Zaman bilgisayar saatinden alınır: saati UTC'de tutun (GPS ya da NTP).
 - **QO-100:** LNB dönüştürücü ayarı ve alt CW beacon'ına kilitlenme; LNB'nin hatası ve
