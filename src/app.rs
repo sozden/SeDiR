@@ -1323,13 +1323,15 @@ impl SedirApp {
             .map_or(t.system_default.to_string(), |d| d.name.clone());
         let mut choice = self.audio_device.clone();
         row(ui, t.output, None, |ui| {
-            egui::ComboBox::from_id_salt("audio_device").width(ui.available_width() - 38.0).selected_text(current).show_ui(ui, |ui| {
-                ui.selectable_value(&mut choice, None, t.system_default);
-                for d in &self.audio_devices {
-                    ui.selectable_value(&mut choice, Some(d.id.clone()), &d.name);
-                }
+            let refresh = combo_with_refresh(ui, t.refresh_audio, |ui| {
+                egui::ComboBox::from_id_salt("audio_device").width(ui.available_width()).truncate().selected_text(current).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut choice, None, t.system_default);
+                    for d in &self.audio_devices {
+                        ui.selectable_value(&mut choice, Some(d.id.clone()), &d.name);
+                    }
+                });
             });
-            if icon_button(ui, Icon::Refresh, "", None, vec2(30.0, 26.0)).on_hover_text(t.refresh_audio).clicked() {
+            if refresh {
                 self.audio_devices = audio::output_devices();
             }
         });
@@ -1376,28 +1378,30 @@ impl SedirApp {
         } else {
             let mut index = self.device_index;
             let mut search = false;
-            ui.add_enabled_ui(!running, |ui| ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("device")
-                    .width(ui.available_width() - 38.0)
-                    .selected_text(self.devices[index].label.clone())
-                    .show_ui(ui, |ui| {
-                        for (i, d) in self.devices.iter().enumerate() {
-                            ui.selectable_value(&mut index, i, &d.label);
-                        }
-                    });
-                if icon_button(ui, Icon::Refresh, "", None, vec2(30.0, 26.0)).on_hover_text(t.search_again).clicked() {
-                    search = true;
-                }
-            }));
+            ui.add_enabled_ui(!running, |ui| {
+                search = combo_with_refresh(ui, t.search_again, |ui| {
+                    egui::ComboBox::from_id_salt("device")
+                        .width(ui.available_width())
+                        .truncate()
+                        .selected_text(self.devices[index].label.clone())
+                        .show_ui(ui, |ui| {
+                            for (i, d) in self.devices.iter().enumerate() {
+                                ui.selectable_value(&mut index, i, &d.label);
+                            }
+                        });
+                });
+            });
             if index != self.device_index {
                 self.select_device(index);
             }
             if search {
                 self.discover(ui.ctx());
             }
-            let range = format!("{}: {} – {}", t.range, freq::short(self.limits.min_hz), freq::short(self.limits.max_hz));
+            let khz = |hz: f64| (hz / 1e3).round() * 1e3;
+            let range = format!("{}: {} – {}", t.range, freq::short(khz(self.limits.min_hz)), freq::short(khz(self.limits.max_hz)));
             ui.label(RichText::new(range).size(12.0).color(MUTED));
-            if !self.driver_model.is_empty() {
+            // Unless the list already names it.
+            if !self.driver_model.is_empty() && !self.devices[self.device_index].label.contains(&self.driver_model) {
                 ui.label(RichText::new(&self.driver_model).size(12.0).color(MUTED));
             }
         }
@@ -2161,6 +2165,18 @@ fn reason_text(r: Reason, t: &Strings) -> &'static str {
 
 /// Width of the buttons after a text field.
 const ENTRY_BUTTON: f32 = 64.0;
+
+/// A drop-down with a refresh button after it. The button is placed first, from the
+/// right, so a long name is cut to what is left instead of widening the panel.
+fn combo_with_refresh(ui: &mut egui::Ui, tooltip: &str, combo: impl FnOnce(&mut egui::Ui)) -> bool {
+    let size = vec2(ui.available_width(), 26.0);
+    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let clicked = icon_button(ui, Icon::Refresh, "", None, vec2(30.0, 26.0)).on_hover_text(tooltip).clicked();
+        combo(ui);
+        clicked
+    })
+    .inner
+}
 
 /// A one-line text field as tall as the buttons beside it.
 fn field(text: &mut String) -> egui::TextEdit<'_> {

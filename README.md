@@ -2,7 +2,7 @@
 
 # SeDiR
 
-![SeDiR on QO-100 with a HackRF: beacon lock, CW text, FT8 and FT4 decoding](assets/screenshot.webp)
+![SeDiR on the FM band with a LibreSDR: 10 MHz in view, stations named by RDS](assets/screenshot.webp)
 
 Wideband SDR receiver written in Rust: a colour spectrum and waterfall over the widest band
 your receiver can carry, with every signal in view found and listed. Click a signal and it
