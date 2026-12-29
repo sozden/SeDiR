@@ -19,6 +19,12 @@ is recognised, tuned and demodulated.
   a warning.
 - **Spectrum and waterfall** over the full band, narrowed at will; signals found and listed
   with width and strength; station names from RDS shown on FM.
+- **Signal identification:** says in the background what each signal in view is, without
+  decoding its contents: FM broadcast, AM, NFM, SSB, CW, RTTY, PSK31, FT8/FT4, DMR, P25,
+  YSF, D-STAR, NXDN, dPMR, M17, TETRA, POCSAG, AIS, APRS packet, ACARS, VDL2, RS41
+  radiosondes, LoRa, ADS-B, GSM, UMTS, LTE, 5G, DAB and DVB-T. Guesses carry a question
+  mark; data of no known system is shown with its symbol rate, the rest as unknown.
+  Needs an SDR receiver; the IC-7300 passes on too little of the band.
 - **Listening:** AM, NFM, WFM with RDS, USB, LSB, CW, RTTY and PSK31, on the sound device of
   your choice. Automatic mode recognition from the signal and the band plan.
 - **Text decoding:** CW, RTTY (45.45/50/75 Bd, 170–850 Hz shift found by itself) and PSK31
@@ -146,6 +152,12 @@ tıklayınca türü tanınır, ayarlanır ve demodüle edilir.
   AD9361 kartları (USB ya da ağ). Cihazın aralığı dışındaki frekanslar uyarıyla reddedilir.
 - **Spektrum ve şelale** bandın tamamında, istenirse daraltılarak; sinyaller genişlik ve
   güçleriyle bulunup listelenir; FM'de RDS'ten gelen istasyon adları gösterilir.
+- **Sinyal tanıma:** görünen her sinyalin ne olduğunu, içeriğini çözmeden, arka planda
+  söyler: FM yayını, AM, NFM, SSB, CW, RTTY, PSK31, FT8/FT4, DMR, P25, YSF, D-STAR, NXDN,
+  dPMR, M17, TETRA, POCSAG, AIS, APRS paket, ACARS, VDL2, RS41 radyosonda, LoRa, ADS-B,
+  GSM, UMTS, LTE, 5G, DAB ve DVB-T. Tahminler soru işaretlidir; bilinen bir sisteme
+  uymayan veri sembol hızıyla, kalanlar bilinmeyen sinyal olarak gösterilir. SDR alıcı
+  ister; IC-7300 bandın çok azını aktarır.
 - **Dinleme:** AM, NFM, RDS'li WFM, USB, LSB, CW, RTTY ve PSK31, seçtiğiniz ses cihazında.
   Sinyalden ve bant planından otomatik tür tanıma.
 - **Metin çözme:** CW, RTTY (45.45/50/75 Bd, 170–850 Hz kayma kendiliğinden bulunur) ve PSK31,

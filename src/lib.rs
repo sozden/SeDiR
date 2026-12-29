@@ -13,6 +13,8 @@ pub mod device;
 pub mod dsp;
 pub mod freq;
 pub mod ft8;
+pub mod identities;
+pub mod identify;
 pub mod iio;
 pub mod listen;
 pub mod psk;

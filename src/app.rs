@@ -14,6 +14,8 @@ use sedir::demod::Mode;
 use sedir::detect::{self, Signal};
 use sedir::device::{self, DeviceInfo, DeviceKind, FreqCheck, Limits};
 use sedir::freq;
+use sedir::identify::{Identity, Kind};
+use sedir::identities::Identities;
 use sedir::ft8::worker::{DIALS, FT4_DIALS, Ft8, Ft8Message, dials};
 use sedir::ft8::{FT4, FT8};
 use sedir::listen::{ListenSettings, Listener};
@@ -72,6 +74,8 @@ const CLASSIFY_ID: u32 = 3;
 const BEACON_ID: u32 = 4;
 /// Subscriber ids of the FT8 and FT4 decoders.
 const FT_IDS: [u32; 2] = [5, 6];
+/// The one naming the signals in view.
+const IDENTIFY_ID: u32 = 7;
 /// Audio range of FT8/FT4 above the dial frequency (Hz), shaded on the spectrum.
 const FT8_AUDIO_HZ: (f64, f64) = (100.0, 3100.0);
 
@@ -174,6 +178,10 @@ pub struct SedirApp {
     listener: Listener,
     stations: Stations,
     find_names: bool,
+    identities: Identities,
+    identify: bool,
+    /// What the signals in view are, by the last frame (receiver frequencies).
+    kinds: Vec<Identity>,
     rds: Option<RdsInfo>,
     auto_mode: bool,
     /// Recognition in progress.
@@ -222,6 +230,7 @@ impl SedirApp {
         let volume_pct = settings.volume.unwrap_or(DEFAULT_VOLUME);
         let logo = ColorImage::from_rgba_unmultiplied([LOGO_PIXELS, LOGO_PIXELS], &crate::logo::rgba(LOGO_PIXELS, false));
         let find_names = settings.find_names.unwrap_or(true);
+        let identify = settings.identify.unwrap_or(true);
         let lo_hz = settings.lo_hz.unwrap_or(0.0);
         let correction_hz = settings.correction_hz.unwrap_or(0.0);
         let beacon_lock = settings.beacon_lock.unwrap_or(true);
@@ -247,6 +256,9 @@ impl SedirApp {
             classification: None,
             stations: Stations::new(find_names),
             find_names,
+            identities: Identities::new(identify),
+            identify,
+            kinds: Vec::new(),
             rds: None,
             mode,
             bandwidth_hz: mode.default_bandwidth(),
@@ -527,6 +539,13 @@ impl SedirApp {
         let (tx, rx) = mpsc::sync_channel(LISTEN_QUEUE);
         self.send(Command::Subscribe(SCAN_ID, tx));
         self.stations.spawn_scanner(rx);
+        self.kinds.clear();
+        // A radio passes on only a voice channel, too little to tell systems apart.
+        if !self.is_rig() {
+            let (tx, rx) = mpsc::sync_channel(LISTEN_QUEUE);
+            self.send(Command::Subscribe(IDENTIFY_ID, tx));
+            self.identities.spawn(rx);
+        }
         for k in 0..self.ft.len() {
             let (tx, rx) = mpsc::sync_channel(LISTEN_QUEUE);
             self.send(Command::Subscribe(FT_IDS[k], tx));
@@ -968,6 +987,9 @@ impl SedirApp {
             fm.sort_by(|a, b| b.snr_db.total_cmp(&a.snr_db));
             // The scanner and the name store work in the receiver's frequencies.
             self.stations.set_targets(fm.iter().map(|s| s.center_hz - self.lo()).collect());
+            self.identities.set_targets(self.signals.iter().map(|s| (s.center_hz - self.lo(), s.bandwidth_hz)).collect(), self.lo());
+            self.kinds = self.identities.list();
+            self.kinds.retain(|i| i.hi_hz > frame.lo_hz && i.lo_hz < frame.hi_hz);
         }
     }
 
@@ -1165,7 +1187,7 @@ impl SedirApp {
             let mut dial = old;
             row(ui, t.ft8_dial, None, |ui| {
                 let current = list.iter().find(|d| d.0 == old).map_or_else(|| "…".to_string(), |d| d.1.to_string());
-                const MHZ_WIDTH: f32 = 96.0;
+                const MHZ_WIDTH: f32 = 116.0;
                 let width = ui.available_width() - MHZ_WIDTH - ui.spacing().item_spacing.x;
                 egui::ComboBox::from_id_salt(("ft_dial", k)).width(width).selected_text(current).show_ui(ui, |ui| {
                     for &(hz, name) in list {
@@ -1609,6 +1631,12 @@ impl SedirApp {
             self.settings.find_names = Some(self.find_names);
             self.settings.save();
         }
+        if toggle(ui, &mut self.identify, t.identify).on_hover_text(t.identify_tooltip).changed() {
+            self.identities.set_enabled(self.identify);
+            self.kinds.clear();
+            self.settings.identify = Some(self.identify);
+            self.settings.save();
+        }
         if let Some(f) = self.frame {
             row(ui, t.resolution, None, |ui| {
                 ui.label(freq::short(f.bin_hz.round().max(1.0)));
@@ -1636,6 +1664,36 @@ impl SedirApp {
         self.spectrum(ui, spec);
     }
 
+    /// What the signal at `hz` (radio frequency) is, if known.
+    fn kind_at(&self, hz: f64, width_hz: f64) -> Option<&Identity> {
+        let hz = hz - self.lo();
+        // The narrowest that holds it: they are sorted so.
+        self.kinds.iter().find(|i| (hz - i.center_hz()).abs() <= (i.width_hz() / 2.0).max(width_hz / 2.0).max(100.0))
+    }
+
+    /// The signals for the strip with their kinds. Pieces of one wide signal are shown as
+    /// that signal, and wide signals too even to stand out as peaks are added.
+    fn strip_signals(&self) -> Vec<(Signal, Option<&Identity>)> {
+        let mut out: Vec<(Signal, Option<&Identity>)> = Vec::new();
+        let whole = |i: &Identity, peak_db: f32| Signal { center_hz: i.center_hz() + self.lo(), bandwidth_hz: i.width_hz(), peak_db, snr_db: i.snr_db };
+        for s in &self.signals {
+            match self.kind_at(s.center_hz, s.bandwidth_hz) {
+                Some(i) if i.width_hz() > 100e3 => {
+                    if !out.iter().any(|(_, k)| k.is_some_and(|k| std::ptr::eq(k, i))) {
+                        out.push((whole(i, s.peak_db), Some(i)));
+                    }
+                }
+                kind => out.push((*s, kind)),
+            }
+        }
+        for i in self.kinds.iter().filter(|i| i.width_hz() > 100e3) {
+            if !out.iter().any(|(_, k)| k.is_some_and(|k| std::ptr::eq(k, i))) {
+                out.push((whole(i, f32::MIN), Some(i)));
+            }
+        }
+        out
+    }
+
     fn signal_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let t = self.t();
         let mut picked = None;
@@ -1648,22 +1706,31 @@ impl SedirApp {
                     if self.signals.is_empty() {
                         ui.label(RichText::new(t.signals_none).size(12.5).color(MUTED));
                     }
-                    for s in &self.signals {
+                    let lo = self.lo();
+                    for (s, kind) in self.strip_signals() {
                         let selected = (self.vfo_hz - s.center_hz).abs() <= s.bandwidth_hz / 2.0;
                         let mut job = egui::text::LayoutJob::default();
                         let mut add = |text: &str, font: FontId, color: Color32| {
                             let gap = if job.is_empty() { 0.0 } else { 7.0 };
                             job.append(text, gap, egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() });
                         };
-                        if let Some(name) = self.stations.name_near(s.center_hz - self.lo()) {
+                        if let Some(name) = self.stations.name_near(s.center_hz - lo) {
                             add(&name, semi(12.5), TEXT);
+                        }
+                        if let Some(i) = kind {
+                            add(&kind_text(t, i), semi(12.0), if i.certain { ACCENT } else { MUTED });
                         }
                         add(&format!("{:.3}", s.center_hz / 1e6), medium(12.5), if selected { AMBER } else { TEXT });
                         add(&freq::width(s.bandwidth_hz), FontId::proportional(12.0), MUTED);
                         add(&format!("{:.0} dB", s.snr_db), FontId::proportional(12.0), MUTED);
                         let (fill, line) = if selected { (AMBER.gamma_multiply(0.14), AMBER.gamma_multiply(0.7)) } else { (PANEL, BORDER) };
                         let button = egui::Button::new(job).fill(fill).stroke(Stroke::new(1.0, line)).min_size(vec2(0.0, 24.0));
-                        if ui.add(button).on_hover_text(t.signal_tooltip).clicked() {
+                        let tooltip = match kind {
+                            Some(i) if i.certain => format!("{}\n{}", t.kind_certain, t.signal_tooltip),
+                            Some(i) if i.kind != Kind::Unknown => format!("{}\n{}", t.kind_guess, t.signal_tooltip),
+                            _ => t.signal_tooltip.to_string(),
+                        };
+                        if ui.add(button).on_hover_text(tooltip).clicked() {
                             picked = Some(s.center_hz);
                         }
                     }
@@ -1805,6 +1872,34 @@ impl SedirApp {
             if let Some(r) = spot.into_iter().find(|r| r.top() >= spec_rect.top() + 30.0 && !placed.iter().any(|p| p.expand(2.0).intersects(*r))) {
                 painter.rect_filled(r, CornerRadius::same(3), plate);
                 painter.galley(r.min + vec2(5.0, 2.0), galley, ink);
+                placed.push(r);
+            }
+        }
+
+        // What the other signals are, below the names' rank; a line spans the wide ones.
+        let mut kinds: Vec<&Identity> = self.kinds.iter().filter(|i| i.kind != Kind::FmBroadcast || self.stations.name_near(i.center_hz()).is_none()).collect();
+        kinds.sort_by(|a, b| (b.kind != Kind::Unknown, b.certain).cmp(&(a.kind != Kind::Unknown, a.certain)).then(b.snr_db.total_cmp(&a.snr_db)));
+        for i in kinds {
+            let (a, b) = (x_of(i.lo_hz + self.lo()).max(full.left()), x_of(i.hi_hz + self.lo()).min(full.right()));
+            if b <= a {
+                continue;
+            }
+            // Over the highest point of its stretch.
+            let points = self.smoothed.len();
+            let index = |x: f32| (((x - full.left()) / full.width() * points as f32) as usize).min(points.saturating_sub(1));
+            let peak = self.smoothed.get(index(a)..=index(b)).map_or(lo, |p| p.iter().copied().fold(f32::MIN, f32::max));
+            let peak_y = y_of(peak).clamp(spec_rect.top() + 40.0, spec_rect.bottom());
+            let ink = if i.certain { TEXT } else { MUTED };
+            let galley = painter.layout_no_wrap(kind_text(self.t(), i), medium(11.5), ink);
+            let size = galley.size() + vec2(8.0, 3.0);
+            let x = ((a + b) / 2.0 - size.x / 2.0).clamp(full.left() + 2.0, (full.right() - size.x - 2.0).max(full.left() + 2.0));
+            let spot = (0..4).map(|row| Rect::from_min_size(pos2(x, peak_y - 8.0 - row as f32 * (size.y + 3.0) - size.y), size));
+            if let Some(r) = spot.into_iter().find(|r| r.top() >= spec_rect.top() + 30.0 && !placed.iter().any(|p| p.expand(2.0).intersects(*r))) {
+                if b - a > size.x {
+                    painter.hline(a..=b, r.bottom() + 2.0, Stroke::new(1.0, ink.gamma_multiply(0.7)));
+                }
+                painter.rect_filled(r, CornerRadius::same(3), PANEL.gamma_multiply(0.92));
+                painter.galley(r.min + vec2(4.0, 1.5), galley, ink);
                 placed.push(r);
             }
         }
@@ -2278,6 +2373,16 @@ fn shift_row(row: &mut [Color32], shift: isize, empty: Color32) {
         let s = (-shift) as usize;
         row.copy_within(..(n as usize - s), s);
         row[..s].fill(empty);
+    }
+}
+
+/// Name of what a signal is; a question mark says it is a guess.
+fn kind_text(t: &Strings, i: &Identity) -> String {
+    let name = t.kinds[i.kind as usize];
+    match i.baud {
+        Some(baud) => format!("{name} {baud:.0} Bd"),
+        None if i.certain || i.kind == Kind::Unknown => name.to_string(),
+        None => format!("{name}?"),
     }
 }
 

@@ -23,6 +23,7 @@ pub struct Settings {
     pub volume: Option<f32>,
     /// Whether station names are read from RDS in the background.
     pub find_names: Option<bool>,
+    pub identify: Option<bool>,
     /// Whether clicking a signal recognises its mode.
     pub auto_mode: Option<bool>,
     /// Converter local oscillator (Hz), e.g. 9750 MHz for a QO-100 LNB.
@@ -87,6 +88,7 @@ impl Settings {
                 "audio_device" if !value.is_empty() => s.audio_device = Some(value.to_string()),
                 "volume" => s.volume = value.parse().ok(),
                 "find_names" => s.find_names = value.parse().ok(),
+                "identify" => s.identify = value.parse().ok(),
                 "rig_sync" => s.rig_sync = value.parse().ok(),
                 "ft_right" => s.ft_right = value.parse().ok(),
                 "ft_cq_only" => s.ft_cq_only = value.parse().ok(),
@@ -144,6 +146,9 @@ impl Settings {
         }
         if let Some(f) = self.find_names {
             out += &format!("find_names={f}\n");
+        }
+        if let Some(i) = self.identify {
+            out += &format!("identify={i}\n");
         }
         if let Some(r) = self.rig_sync {
             out += &format!("rig_sync={r}\n");
@@ -219,6 +224,7 @@ mod tests {
             audio_device: Some("wasapi:{0.0.0.00000000}.{abc}".into()),
             volume: Some(70.0),
             find_names: Some(false),
+            identify: Some(false),
             rig_sync: Some(true),
             ft_right: Some(false),
             ft_cq_only: Some(true),
