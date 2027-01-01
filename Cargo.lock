@@ -2873,7 +2873,7 @@ dependencies = [
 
 [[package]]
 name = "sedir"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "eframe",

@@ -140,7 +140,7 @@ GPL-3.0-or-later. A yAtölye project.
 
 ## Türkçe
 
-*Yukarıdaki görüntü: QO-100'de HackRF ile beacon kilidi, CW metni, FT8 ve FT4 çözme.*
+*Yukarıdaki görüntü: LibreSDR ile FM bandı; 10 MHz bir arada, istasyon adları RDS'ten.*
 
 Rust ile yazılmış geniş bant SDR alıcı: alıcının taşıyabildiği en geniş bandı renkli
 spektrum ve şelale olarak gösterir, görünen bütün sinyalleri bulup listeler. Bir sinyale
